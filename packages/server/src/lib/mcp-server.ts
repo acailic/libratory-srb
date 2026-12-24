@@ -847,7 +847,7 @@ export function createMcpServer(profileId: string, { origin }: { origin?: string
       description: "Download a missing model bundle, Tesseract OCR language pack, or Pocket TTS language. Returns at once; watch get_capabilities for installed/downloading/error.",
       inputSchema: {
         kind: z.enum(["bundle", "ocrLanguage", "pocketLanguage"]),
-        id: z.string().min(1).max(40).describe("Bundle id, Tesseract pack code or ISO language code (bul or bg), or Pocket language code from get_capabilities"),
+        id: z.string().min(1).max(40).describe("Bundle id, Tesseract pack code or ISO language code (bul or bg — for a language written in two scripts, such as Serbian, an ISO code downloads both of its packs), or Pocket language code from get_capabilities"),
       },
     },
     async ({ kind, id }) => {
@@ -855,8 +855,11 @@ export function createMcpServer(profileId: string, { origin }: { origin?: string
         case "bundle":
           return json(startBundleDownload(id));
         case "ocrLanguage": {
-          const byIso = (await listOcrLanguages()).find((l) => l.iso === id.toLowerCase())?.code;
-          const code = packCodeSchema.safeParse(byIso ?? id);
+          const wanted = id.toLowerCase();
+          const byIso = (await listOcrLanguages()).filter((l) => l.iso === wanted).map((l) => l.code);
+          // A language written in two scripts has two packs and the page's script picks between them
+          if (byIso.length > 1) return json({ started: byIso.map((code) => ({ code, ...startPackDownload(code) })) });
+          const code = packCodeSchema.safeParse(byIso[0] ?? id);
           if (!code.success) throw new Error(`No Tesseract language pack for "${id}" — pass a pack code or ISO code such as bul or bg`);
           return json(startPackDownload(code.data));
         }

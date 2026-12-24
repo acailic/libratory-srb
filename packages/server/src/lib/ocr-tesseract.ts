@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 import { ExtractAbortedError } from "./marker.ts";
 import { pdfHasTextLayer } from "./pdf-raw-text.ts";
-import { packName, packsForScript, tesseractLanguage, type TesseractLanguage } from "./tesseract-languages.ts";
+import { languageFollowsScript, packName, packsForScript, tesseractLanguage, tesseractLanguageForScript, type TesseractLanguage } from "./tesseract-languages.ts";
 import { ensureTessdata, installedPacks, tesseractEnv } from "./tessdata.ts";
 
 const execFileAsync = promisify(execFile);
@@ -204,8 +204,9 @@ function requireInstalled(installed: string[], choice: TesseractLanguage): Tesse
 
 // Reading a Cyrillic scan as English quietly is the failure this guards against: with no language
 // on the book, the page's own script picks the pack, and a script with no installed pack stops here.
+// Serbian is the one language whose pack follows that script even when it is set.
 async function chooseLanguage(installed: string[], language: string | null, pdfPath: string, pages: number, workDir: string, signal: AbortSignal | undefined, log: (msg: string) => Promise<void>): Promise<TesseractLanguage> {
-  if (language) return requireInstalled(installed, tesseractLanguage(language));
+  if (language && !languageFollowsScript(language)) return requireInstalled(installed, tesseractLanguage(language));
   const sampleDir = path.join(workDir, "osd");
   await mkdir(sampleDir, { recursive: true });
   const samplePage = Math.min(5, pages);
@@ -213,6 +214,12 @@ async function chooseLanguage(installed: string[], language: string | null, pdfP
   const sample = (await readdir(sampleDir)).find((f) => f.endsWith(".png"));
   const script = sample ? await detectScript(path.join(sampleDir, sample)) : null;
   await rm(sampleDir, { recursive: true, force: true }).catch(() => {});
+  if (language) {
+    // Serbian: the page's script picks between its two packs
+    const choice = tesseractLanguageForScript(language, script);
+    await log(script ? `${script} script on the page — reading it as ${choice.name}` : `Script of the page not read — reading it as ${choice.name}`);
+    return requireInstalled(installed, choice);
+  }
   const candidates = packsForScript(script);
   if (!script || candidates.length === 0) return requireInstalled(installed, tesseractLanguage("en"));
   const pack = candidates.find((c) => installed.includes(c));
@@ -227,7 +234,8 @@ async function chooseLanguage(installed: string[], language: string | null, pdfP
 export const runTesseractOcr: OcrRunner = async ({ pdfPath, outPdfPath, language, workDir, log, signal }) => {
   await ensureTessdata();
   const installed = await installedPacks();
-  if (language) requireInstalled(installed, tesseractLanguage(language));
+  // A language that follows the page's script is checked once the script is known, in chooseLanguage
+  if (language && !languageFollowsScript(language)) requireInstalled(installed, tesseractLanguage(language));
 
   await rm(workDir, { recursive: true, force: true });
   await mkdir(workDir, { recursive: true });

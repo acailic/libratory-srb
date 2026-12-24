@@ -15,3 +15,9 @@ export function useOcrLanguages() {
 export function packForBookLanguage(languages: OcrLanguage[], iso: string | null): OcrLanguage | null {
   return languages.find((l) => (iso ? l.iso === iso : l.code === "eng")) ?? null;
 }
+
+// Every pack a book's language may need — one, except for a language written in two scripts, where
+// the page's own script picks. English when the language was never set, as the OCR step assumes.
+export function packsForBookLanguage(languages: OcrLanguage[], iso: string | null): OcrLanguage[] {
+  return languages.filter((l) => (iso ? l.iso === iso : l.code === "eng"));
+}
