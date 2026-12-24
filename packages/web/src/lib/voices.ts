@@ -60,6 +60,8 @@ export const LANGUAGE_LABELS: Record<string, string> = {
   zh: "Mandarin Chinese",
   ja: "Japanese",
   ru: "Russian",
+  sr: "Serbian",
+  hr: "Croatian",
 };
 
 // Translation variants are keyed by display name ("Russian"); the picker works in codes.

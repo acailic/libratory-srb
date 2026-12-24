@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { getVoiceLabel, staticVoices, voiceMissingEngine, type Voice } from "./voices.ts";
+import { BOOK_LANGUAGE_OPTIONS } from "./languages.ts";
+import {
+  getVoiceLabel,
+  languageCodeFromName,
+  languageLabel,
+  staticVoices,
+  voiceMissingEngine,
+  type Voice,
+} from "./voices.ts";
 
 describe("voiceMissingEngine", () => {
   const bgtts = staticVoices.find((v) => v.id === "bg-bgtts:female") as Voice;
@@ -32,5 +40,23 @@ describe("getVoiceLabel", () => {
     expect(getVoiceLabel("bg-bgtts:male2")).toBe("BgTTS-38M male 2 (M)");
     expect(getVoiceLabel("bg-mlx:narrator")).toBe("BG-TTS V5 (retired)");
     expect(getVoiceLabel("kugel:default")).toBe("KugelAudio (retired)");
+  });
+});
+
+describe("language codes", () => {
+  it("names Serbian and Croatian, so a book can be set to either", () => {
+    expect(languageCodeFromName("Serbian")).toBe("sr");
+    expect(languageCodeFromName("Croatian")).toBe("hr");
+    expect(languageLabel("sr")).toBe("Serbian");
+    expect(languageLabel("hr")).toBe("Croatian");
+  });
+
+  it("offers both in the book-language dropdown", () => {
+    expect(BOOK_LANGUAGE_OPTIONS).toEqual(
+      expect.arrayContaining([
+        { code: "sr", label: "Serbian" },
+        { code: "hr", label: "Croatian" },
+      ]),
+    );
   });
 });
