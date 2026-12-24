@@ -1,0 +1,2940 @@
+# Serbian narrators (StyleTTS2-76M) implementation plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. **No task commits anything** — every task ends with green checks and its changes left in the working tree; the controller records snapshots between tasks.
+
+**Goal:** A book in Serbian can be narrated offline by Dragana and the eight other preset voices of `adlinga/styletts2-76m-serbian` (engine prefix `sr-styletts2:`), with every word timed for read-along, on Metal, CUDA or the CPU, with an unspeakable sentence failing the chapter by name and a rewritten chunk logged.
+
+**Architecture:** The model's release code is vendored into `scripts/sr_styletts2/` at the pinned revision, with a protective layer (`text_guard.py`) in front of the phonemiser, a durations-to-positions module (`timings.py`), and a narrator script (`scripts/synthesize_sr_tts.py`) modelled on `synthesize_mms_tts.py` that speaks through the shared chunk contract. Word timings reuse `scripts/phoneme_words.py`, aligned on a transliterated copy of the chunk so Cyrillic text places. The server dispatches through `synthesizeChunkedBackend` in `lib/tts.ts` with its own 180/40 chunk limits; the web picker gains a "Serbian narrators" provider and a download notice for the `serbian` model bundle.
+
+**Tech stack:** TypeScript in a pnpm monorepo (`packages/server`: Fastify + tRPC; `packages/web`: React 19 + Vite). Vitest in both packages; the web package imports server `lib/` files directly. Python: the main `.venv` (torch 2.13.0, transformers 4.57.6) — no new environment; `num2words` and `espeakng-loader` are declared in `pyproject.toml` and already in `uv.lock`. Pure Python modules are tested with the system `python3`; anything needing the espeak library or the model runs the `.venv` interpreter through vitest, as `attention-words.test.ts` does.
+
+**Spec:** `tasks/serbian-croatian-narrator.md`, Part 1 only. Parts 2 and 3 (the `sr`/`hr` language codes, the preview sentences, chapter words, export language, OCR by script) are another plan, `docs/serbian-croatian-languages-plan.md`, whose Tasks 1–2 are already on this branch — where this plan depends on them they are in place.
+
+## Global Constraints (bind every task)
+
+- Branch `feat/serbian-croatian-narrator`. **Do not commit, stash, reset, checkout, rebase or
+  clean** — the work stays in the working tree; the controller records snapshots between tasks.
+- Server tests need the fork's own database. Always:
+  `DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm --filter @libratory/server test`
+  For a focused run, from `packages/server`:
+  `DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run <test files>`
+  Without the variable the global setup falls back to port 5433, which is another checkout's
+  database.
+- Web tests: `pnpm --filter @libratory/web test` (or `pnpm --filter @libratory/web exec vitest run <files>`).
+- Never run `docker compose` anywhere in this checkout. Never start anything on ports 3033, 3034 or
+  5433 — another checkout's app is running there.
+- Before reporting: `pnpm lint`, `pnpm typecheck` and the task's test files are green, and the
+  report carries their real output.
+- Type rules from `AGENTS.md`: a union stays a union; no `!` on an indexed access (guard or
+  default instead); `unknown` over `any`.
+- Touch only the files a task names. If a change seems to need another, stop and report it.
+- Run tests from the repository root unless a task says otherwise.
+
+And, added for this plan:
+
+- Never start anything on ports 3133 or 3134 either — that is this fork's own stack, which the controller runs.
+- The audition material under `data/auditions/sr-hr-2026-12-24/` (harness, passages, a checkout of
+  the model's release) is evidence, not code to paste: read it, never execute or import from it,
+  and never copy from it into product code except where a task names the exact file to copy.
+- The model's weights reach a machine only through `scripts/models.py --download serbian` or the
+  narrator's own `weight_dir()` — never by copying the audition's copy.
+- Python dependencies are declared in `pyproject.toml` and locked with the pinned uv (`.uv/uv`,
+  version in `scripts/pins.json`); never edit `uv.lock` by hand.
+- Every change to a vendored file is marked with a `# Vendored change:` comment; every other
+  vendored file stays byte-identical to upstream.
+- Piper's `sr_RS-serbski_institut-medium` is Sorbian, not Serbian. Never plan or wire it.
+
+---
+
+## The pieces and how they connect
+
+Task order differs from the spec's task list in one respect, and the dependency forces it: the
+vendored `serbian_tts.py` imports `timings.py` (the piece records), and the vendored
+`prepare_serbian_tts_g2p.py` is what the g2p tests test — so the pure modules (`text_guard.py`,
+`timings.py`) and the vendoring land **before** the narrator, not after it. Nothing in any task
+imports a module a later task creates.
+
+```
+chunk text (server, SR_CHUNKS 180/40)
+  └─ scripts/synthesize_sr_tts.py            JSON events, .partial, resume, seed per chunk
+       ├─ sr_styletts2.text_guard.speakable  phonemise as written → protect → try again → Unspeakable
+       ├─ sr_styletts2.serbian_tts           phonemize (pieces) → render (audio + Piece records)
+       │    ├─ prepare_serbian_tts_g2p       latinize → numbers → espeak-ng sr (short symlink)
+       │    ├─ Modules/istftnet, acoustic    the decoder, unchanged from upstream
+       │    └─ normalize_serbian_numbers     num2words, unchanged from upstream
+       ├─ sr_styletts2.timings               Piece records → (phoneme, start sample, end sample)
+       └─ scripts/phoneme_words.chunk_words  word timings, aligned on key_text() transliteration
+            └─ original tokens put back into word["text"] before the timings are written
+```
+
+Files this plan creates or modifies:
+
+- Python, new: `scripts/sr_styletts2/__init__.py`, `scripts/sr_styletts2/Modules/__init__.py`,
+  `scripts/sr_styletts2/text_guard.py`, `scripts/sr_styletts2/timings.py`,
+  `scripts/synthesize_sr_tts.py`, `scripts/sr_styletts2/README.md`,
+  `scripts/sr_styletts2/measure_placement.py` (development only — product code never imports it).
+- Python, vendored byte-identical from the release: `acoustic.py`, `Modules/istftnet.py`,
+  `Modules/utils.py`, `normalize_serbian_numbers.py`, `config.json`, `plbert.json`,
+  `vocabulary.json`, `LICENSE`, `LICENSE-StyleTTS2`, `NOTICE`.
+- Python, vendored with marked changes: `prepare_serbian_tts_g2p.py`, `serbian_tts.py`.
+- Python, modified: `pyproject.toml` (+ the `uv.lock` relock), `scripts/models.py`.
+- Server: `lib/voice-catalog.ts`, `lib/tts.ts`, `lib/mcp-server.ts`.
+- Web: `lib/voices.ts`, `components/voice-picker/VoiceLibraryModal.tsx`.
+- Docs: `README.md`, `docs/tts-licensing.md`, `docs/mcp.md`, `AGENTS.md`.
+
+**No change is needed** in the `Dockerfile`, `scripts/setup.sh`, `scripts/docker-entrypoint.sh` or
+`packages/desktop`, confirmed by reading them: the image and the venvs are built from
+`pyproject.toml`/`uv.lock` (Task 1 covers them), `setup.sh` and `docker-entrypoint.sh` and
+`setup.cjs` all call `scripts/models.py --essential` only, and the optional bundles are fetched at
+the doorway that needs them. One accepted consequence: `setup.sh`'s `WITH_ALL_MODELS=1` runs
+`models.py --download-all`, which iterates every bundle in `BUNDLES` — so `WITH_ALL_MODELS=1` now
+also fetches the 305 MB Serbian bundle up front. That is the same bargain the MMS Bulgarian voice
+already accepts, and `BUNDLES` iteration is deliberate (the comment in `models.py` explains why a
+bash list would silently skip it).
+
+Facts this plan relies on. Model facts, measured in the audition (2026-12-24): 76M parameters,
+24 kHz mono, nine preset voices, Cyrillic and Latin give identical phonemes; 254-phoneme context
+(`plbert.json` `max_position_embeddings` − 2); 600 samples per frame with no drift;
+`SerbianG2P.phonemize_transcript(text, {})` raises `ValueError` for phones outside its inventory
+(`Gödel`, `François`, Russian letters, `°C`); no speed parameter; espeak's fixed-size data-path
+buffer, cured by a short symlink. The upstream revision is
+`5b451e8a938f94b4c38b6158fc72be74c67a0a09` (`.revision` file in the audition's model checkout).
+Speed was not taken from the audition — its harness ran its own venv (torch 2.16.0, transformers
+5.16.1, numpy 2.5.5), not the environment this plan ships in. Measured in the shipping
+environment — the main `.venv`, torch 2.13.0, transformers 4.57.6, numpy 1.26.4, on MPS (a
+one-off run at the pinned revision, 2026-12-24): load 7.84 s; one 8.95 s passage took 1.30 s on
+the first call (6.9× realtime, MPS warm-up included) and 0.44 s warm (20.3×); the Cyrillic and
+the Latin spelling gave audio of identical length and peak. The CPU is supported and unmeasured —
+the plan publishes no CPU figure; Task 6's first-run step prints the versions and the figures
+again, and Task 9's table names them.
+
+The resolved decisions below are already taken — plan them, do not reopen them: pause 250 ms
+between chunks; seed `SEED + chunk index` (1-based, as the loop numbers chunks) so a resumed run
+reads the same; chunks of 180/40 for this engine only (`SR_CHUNKS`); the short symlink always
+exists under its own name `/tmp/libratory-espeak-sr-<uid>`; `q w x y` left as written; symbols
+dropped by Unicode category; `°C`/`°F` spelled out; a `notice` event on a rewritten chunk; peak
+normalisation per chunk kept — loudness may vary between chunks, something to listen for on the
+first whole book; a cached English preview of a Serbian/Croatian macOS voice stays until deleted
+by hand from `data/previews/`.
+
+---
+
+### Task 1: Dependencies declared, lock re-verified
+
+`scripts/sr_styletts2/` imports `num2words` (through `normalize_serbian_numbers.py`) and
+`espeakng-loader` (through `prepare_serbian_tts_g2p.py`) directly. Today both arrive only as
+transitive dependencies of Kokoro's English phonemiser (`kokoro → misaki[en]`, `uv.lock` lines
+872–883). They are already locked at exactly the versions the narrator needs — `num2words` 0.5.14
+and `espeakng-loader` 0.2.4 — so declaring them adds no package, and the relock must prove it.
+
+**Files:**
+- Modify: `pyproject.toml`
+- Modify (by the relock only, never by hand): `uv.lock`
+- Test: none new — the proof is the lock diff and the interpreter check
+
+**Interfaces:**
+- Produces: a `.venv` whose interpreter answers `import num2words` and `import espeakng_loader`
+  under declared (not incidental) dependencies; every later task imports them.
+
+- [ ] **Step 1: Confirm the environment already carries both, at the pinned versions**
+
+```bash
+.venv/bin/python -c "import importlib.metadata as m; print(m.version('num2words'), m.version('espeakng-loader'))"
+```
+
+Expected: `0.5.14 0.2.4`. If the interpreter or the versions differ, stop and report — the relock
+is then not a no-op and the plan's assumption is wrong.
+
+- [ ] **Step 2: Declare them in `pyproject.toml`**
+
+Append to the `dependencies` list, after the `misaki[zh]` block (the list's current last lines are
+`"cn2an==0.5.24", "jieba==0.42.1", "ordered-set==4.1.0", "proces==0.1.7", "pypinyin==0.55.0",`):
+
+```toml
+
+  # The Serbian StyleTTS2 narrator imports these directly (scripts/sr_styletts2/); today they only
+  # arrive through Kokoro's English phonemiser (kokoro → misaki[en]). Both are already in uv.lock
+  # at exactly these versions, so the relock must add no package.
+  "num2words==0.5.14",
+  "espeakng-loader==0.2.4",
+```
+
+- [ ] **Step 3: Relock with the pinned uv, never by hand**
+
+```bash
+UV_INDEX="https://pypi.org/simple" UV_DEFAULT_INDEX="https://pypi.org/simple" .uv/uv lock
+```
+
+Expected: `Resolved N packages in …` and exit 0. (The `UV_INDEX`/`UV_DEFAULT_INDEX` pair mirrors
+`scripts/setup.sh` line 135, which forces the same index for the same reason.)
+
+- [ ] **Step 4: Prove the lock diff adds no package**
+
+```bash
+git diff -- uv.lock | grep -E '^\+\[\[package\]\]' | wc -l
+git diff -- uv.lock | grep -E '^\+name = ' | wc -l
+git diff -- uv.lock
+```
+
+Expected: both counts `0`; the diff touches only the `[[package]]` block for `libratory-runtime`
+(its `dependencies` list and its `requires-dist` metadata gain the two entries). No new
+`[[package]]` section, no version bump anywhere.
+
+- [ ] **Step 5: Check the lock answers the project file**
+
+```bash
+UV_INDEX="https://pypi.org/simple" UV_DEFAULT_INDEX="https://pypi.org/simple" .uv/uv lock --check
+```
+
+Expected: exit 0.
+
+- [ ] **Step 6: Repo checks**
+
+```bash
+pnpm lint
+pnpm typecheck
+```
+
+Expected: lint ends with `0 errors` (the warning count may differ by a few); typecheck exits 0.
+No package code changed, so these pass unchanged — run them anyway; the constraint is that every
+task ends green.
+
+---
+
+### Task 2: The protective layer — `text_guard.py`
+
+`SerbianG2P.phonemize_transcript(text, {})` raises `ValueError` the moment espeak emits a phone
+outside the model's inventory — a French diacritic, a Russian letter, `°C`. The layer's contract,
+from the spec: a chunk is phonemised **as written** first; only when that raises is the text
+rewritten and tried again; if the rewrite still fails, the chunk is split into sentences to name
+the guilty one, and the chapter fails with that sentence in the error. Nothing is skipped
+silently. Standard library only, so any `python3` tests it.
+
+**Files:**
+- Create: `scripts/sr_styletts2/__init__.py`
+- Create: `scripts/sr_styletts2/text_guard.py`
+- Test: `packages/server/src/lib/sr-text-guard.test.ts` (new)
+
+**Interfaces:**
+- Consumes: nothing but the standard library.
+- Produces (later tasks): `speakable(text, read) -> (pieces, spoken, rewritten)` where `read` is
+  the narrator's `value -> (phoneme pieces, spoken text)` and `rewritten` is `""` or a
+  `describe_rewrite` line; `Unspeakable(RuntimeError)` whose message names the sentence;
+  `protect(text) -> str`; `split_sentences(text) -> list[str]`;
+  `describe_rewrite(before, after) -> str`.
+
+- [ ] **Step 1: Write the failing test**
+
+Create `packages/server/src/lib/sr-text-guard.test.ts`:
+
+```ts
+import { spawnSync } from "node:child_process";
+import { describe, expect, it } from "vitest";
+
+import { scriptPath } from "./paths.ts";
+
+// text_guard.py is standard library only, so the system python3 runs it — the phonemiser the
+// guard sits in front of is faked, the way phoneme-words.test.ts fakes espeak.
+function guard(program: string, input: Record<string, unknown>): Record<string, unknown> {
+  const header = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(scriptPath(""))})
+from sr_styletts2.text_guard import protect, describe_rewrite, split_sentences, speakable
+data = json.load(sys.stdin)
+`;
+  const run = spawnSync("python3", ["-c", header + program], { input: JSON.stringify(input), encoding: "utf-8" });
+  if (run.status !== 0) throw new Error(run.stderr);
+  return JSON.parse(run.stdout || "{}") as Record<string, unknown>;
+}
+
+describe("text_guard.protect", () => {
+  it("keeps Serbian letters, digits, punctuation, currency and the operators the normaliser reads", () => {
+    const text = "АБВ абв Ѕѕ 12,5% € 3 + 4 — крв.";
+    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text }).out).toBe(text);
+  });
+
+  it("maps Cyrillic letters outside the alphabet by sound, keeping case", () => {
+    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "Щука Ёлка" }).out).toBe("Штука Јолка");
+    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "ъ Ъ" }).out).toBe(" ");
+  });
+
+  it("gives Latin letters their nearest Serbian spelling, and the rest their bare base letter", () => {
+    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "Øßæðþłǈŋħ" }).out).toBe("OssaedtlLjnh");
+    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "Wolfgang Gödel i François" }).out)
+      .toBe("Wolfgang Godel i Francois");
+  });
+
+  it("leaves q w x y as written", () => {
+    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "Wolfgang Quxley" }).out).toBe("Wolfgang Quxley");
+  });
+
+  it("spells out °C and °F, maps a typographic minus, drops a lone °", () => {
+    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "било је −5 °C." }).out)
+      .toBe("било је -5 stepeni Celzijusa.");
+    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "37℃" }).out).toBe("37 stepeni Celzijusa");
+    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "°" }).out).toBe("");
+  });
+
+  it("drops emoji and symbols by Unicode category, and keeps the punctuation the normaliser reads", () => {
+    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "Возња🚗①" }).out).toBe("Возња");
+    // — is category Pd: it survives, like every punctuation mark the number normaliser reads around
+    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "Возња — крв." }).out).toBe("Возња — крв.");
+    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "a\ue000b" }).out).toBe("ab");
+    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "l̩" }).out).toBe("l");
+  });
+});
+
+describe("text_guard.split_sentences", () => {
+  it("cuts after the terminator and keeps an unterminated tail as the last sentence", () => {
+    const r = guard(
+      `print(json.dumps({"out": [s.strip() for s in split_sentences(data["text"])]}))`,
+      { text: "Прва. Друга! Трећа? Четврта" },
+    );
+    expect(r.out).toEqual(["Прва.", "Друга!", "Трећа?", "Четврта"]);
+  });
+});
+
+describe("text_guard.speakable", () => {
+  it("returns a clean chunk untouched, and a rewritten one with a description", () => {
+    const r = guard(`
+def fixed(value):
+    if "ø" in value:
+        raise ValueError("Unhandled eSpeak phone 'ø'")
+    return ["p1", "p2"], value
+pieces, spoken, rewritten = speakable(data["clean"], fixed)
+pieces2, spoken2, rewritten2 = speakable(data["dirty"], fixed)
+print(json.dumps({"clean": rewritten, "rewritten": rewritten2, "spoken": spoken2, "pieces": pieces2}))
+`, { clean: "Hons. Calu.", dirty: "Høns. Calu." });
+    expect(r.clean).toBe("");
+    expect(r.rewritten).toBe("ø→o");
+    expect(r.spoken).toBe("Hons. Calu.");
+    expect(r.pieces).toEqual(["p1", "p2"]);
+  });
+
+  it("fails the chapter naming the sentence that still cannot be spoken", () => {
+    const r = guard(`
+def never(value):
+    raise ValueError("Unhandled eSpeak phone 'ç'")
+try:
+    speakable(data["text"], never)
+    print(json.dumps({}))
+except RuntimeError as exc:
+    print(json.dumps({"named": type(exc).__name__, "message": str(exc)}))
+`, { text: "Høns. Çalu. Zèbre." });
+    expect(r.named).toBe("Unspeakable");
+    expect(r.message).toBe(
+      "the Serbian voice cannot speak sentence 1 of 3: “Hons.” (ValueError: Unhandled eSpeak phone 'ç'); 2 more sentences in this chunk fail too",
+    );
+  });
+
+  it("names the whole chunk when no single sentence reproduces the failure", () => {
+    const r = guard(`
+def paradox(value):
+    if " " in value:
+        raise ValueError("espeak refused the whole chunk")
+    return ["p"], value
+try:
+    speakable(data["text"], paradox)
+    print(json.dumps({}))
+except RuntimeError as exc:
+    print(json.dumps({"message": str(exc)}))
+`, { text: "Prva. Druga." });
+    expect(r.message).toBe(
+      "the Serbian voice cannot speak sentence 1 of 1: “Prva. Druga.” (RuntimeError: espeak refused the whole chunk)",
+    );
+  });
+});
+
+describe("text_guard.describe_rewrite", () => {
+  it("names what went and what took its place", () => {
+    expect(guard(`print(json.dumps({"out": describe_rewrite(data["b"], data["a"])}))`, {
+      b: "a🚗bё",
+      a: "abјо",
+    }).out).toBe("ё→јо, 🚗 dropped");
+  });
+
+  it("names the degree and minus rewrites instead of counting the characters dropped", () => {
+    expect(guard(`print(json.dumps({"out": describe_rewrite(data["b"], data["a"])}))`, {
+      b: "било је −5 °C.",
+      a: "било је -5 stepeni Celzijusa.",
+    }).out).toBe("°C/°F spelled out, − → -");
+  });
+});
+```
+
+- [ ] **Step 2: Run it and watch it fail**
+
+```bash
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/sr-text-guard.test.ts
+```
+
+Expected: every case fails with `ModuleNotFoundError: No module named 'sr_styletts2'` (the harness
+throws on non-zero exit).
+
+- [ ] **Step 3: Create the package and the guard**
+
+Create `scripts/sr_styletts2/__init__.py` with exactly:
+
+```python
+"""The Serbian StyleTTS2 narrators: the model's release code vendored at a pinned revision, plus
+Libratory's protective layer (text_guard) and duration-to-position module (timings). The narrator
+that runs it is scripts/synthesize_sr_tts.py; see README.md for what was vendored and what changed."""
+```
+
+Create `scripts/sr_styletts2/text_guard.py` with exactly:
+
+```python
+"""The protective layer in front of the phonemiser — and the honest failure when it is not enough.
+
+A chunk is phonemised as written first. Only when the phonemiser raises is the text rewritten:
+Cyrillic letters outside the Serbian alphabet map by sound, Latin ones take their nearest Serbian
+spelling or lose their diacritic, °C/°F are spelled out, a typographic minus becomes "-", and
+characters no alphabet claims — emoji, pictographs, private-use and unassigned code points, format
+characters — are dropped. Digits, punctuation, whitespace, currency signs and + stay, because the
+model's number normaliser reads them. If the rewrite still fails, the chunk is split into
+sentences to name the guilty one, and Unspeakable fails the chapter with that sentence in its
+message. Nothing is skipped silently.
+
+Standard library only, so it is testable with any python3. `read` is the narrator's callable:
+value -> (phoneme pieces, the text the voice will speak).
+"""
+
+import re
+import unicodedata
+
+SERBIAN_CYRILLIC = set("абвгдђежзијклљмнњопрстћуфхцчџш")
+SERBIAN_LATIN = set("abcčćdđefghijklmnjoprstuvzž")
+# Cyrillic letters outside the Serbian alphabet, by the sound a Serbian reader gives them. An
+# uppercase letter keeps its case on the first letter of its replacement.
+CYRILLIC_BY_SOUND = {
+    "й": "ј", "ы": "и", "э": "е", "ё": "јо", "ю": "ју", "я": "ја", "щ": "шт", "ъ": "",
+    "є": "је", "і": "и", "ї": "ји", "ґ": "г", "ў": "у", "ѓ": "ђ", "ќ": "ћ", "ѣ": "е", "ѳ": "ф", "ѵ": "и",
+}
+# Latin letters a Serbian page can pick up from a name or a quotation, by their nearest Serbian
+# spelling. Both cases are spelled out, so case survives the mapping.
+LATIN_BY_SPELLING = {
+    "ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "ß": "ss", "ẞ": "ss", "æ": "ae", "Æ": "Ae",
+    "œ": "oe", "Œ": "Oe", "ð": "d", "Ð": "D", "þ": "t", "Þ": "T", "ı": "i", "ŋ": "n", "Ŋ": "N",
+    "ħ": "h", "Ħ": "H", "ǆ": "dž", "Ǆ": "Dž", "ǅ": "Dž", "ǉ": "lj", "Ǉ": "Lj", "ǈ": "Lj",
+    "ǌ": "nj", "Ǌ": "Nj", "ǋ": "Nj",
+}
+# q w x y are left as written: the audition probe read them without complaint.
+LATIN_UNMAPPED = set("qwxy")
+# °C / °F — and the single-codepoint signs — are spelled out; a lone ° falls through to the
+# symbol rule and is dropped
+_DEGREES = re.compile(r"°\s*([CFcf])(?![A-Za-z0-9])|℃|℉")
+_DEGREE_WORDS = {"c": "stepeni Celzijusa", "f": "stepeni Farenhajta"}
+_MINUS = str.maketrans({"\u2212": "-"})
+_SENTENCE_END = re.compile(r"[.!?…]+[\"'”’«»›“)]*(?=\s|$)")
+
+
+class Unspeakable(RuntimeError):
+    """A sentence the protective layer could not make speakable — the chapter's error names it."""
+
+    def __init__(self, sentence, position, total, reason, more=0):
+        self.sentence = sentence
+        self.position = position
+        self.total = total
+        self.reason = reason
+        self.more = more
+        message = f"the Serbian voice cannot speak sentence {position} of {total}: “{sentence}” ({reason})"
+        if more:
+            noun = "sentence" if more == 1 else "sentences"
+            verb = "fails" if more == 1 else "fail"
+            message += f"; {more} more {noun} in this chunk {verb} too"
+        super().__init__(message)
+
+
+def _degrees(match):
+    letter = match.group(1)
+    if letter is None:
+        word = _DEGREE_WORDS["c"] if match.group(0) == "℃" else _DEGREE_WORDS["f"]
+        return f" {word}"
+    return _DEGREE_WORDS[letter.lower()]
+
+
+def _mapping_of(ch):
+    """What protect turns this character into: the replacement, "" for a drop, None for a keep."""
+    if ch in CYRILLIC_BY_SOUND:
+        return CYRILLIC_BY_SOUND[ch]
+    if ch in LATIN_BY_SPELLING:
+        return LATIN_BY_SPELLING[ch]
+    lower = ch.lower()
+    if lower in CYRILLIC_BY_SOUND:
+        mapped = CYRILLIC_BY_SOUND[lower]
+        return mapped.capitalize() if ch.isupper() else mapped
+    if lower in LATIN_BY_SPELLING:
+        return LATIN_BY_SPELLING[lower]
+    if lower in ("℃", "℉"):
+        # Only these two: a lone ° is not spelled out, it falls through and is dropped — ℃/℉ are
+        # always consumed by the _DEGREES regex, so this branch answers describe_rewrite only.
+        return "spelled out"
+    if lower in SERBIAN_CYRILLIC or lower in SERBIAN_LATIN or lower == "ѕ" or lower in LATIN_UNMAPPED:
+        return None
+    category = unicodedata.category(ch)[0]
+    if category == "L":
+        # A letter no table claims (ö, ç, ū): its diacritic goes, the base letter stays — and if
+        # even the base is outside every table, the letter is kept as written and the phonemiser,
+        # not the guard, decides whether it can be read.
+        stripped = "".join(c for c in unicodedata.normalize("NFD", ch) if unicodedata.category(c) != "Mn")
+        return stripped if stripped != ch else None
+    if category in ("P", "Z") or category == "Sc" or category == "Nd" or ch == "+":
+        # Decimal digits only: a circled number (①, category No) is page furniture, not a digit
+        # the normaliser reads.
+        return None
+    return ""
+
+
+def protect(text):
+    """The text rewritten into what the phonemiser can read, unchanged when it already could.
+
+    NFC first, then the degree signs and the typographic minus, then one pass over the characters
+    by Unicode category: Serbian letters and ѕ stay, Cyrillic letters outside the alphabet map by
+    sound, Latin ones by spelling, a letter no table claims loses its diacritic, and every mark,
+    symbol, emoji, private-use, format and unassigned code point is dropped.
+    """
+    text = unicodedata.normalize("NFC", text)
+    text = _DEGREES.sub(_degrees, text)
+    text = text.translate(_MINUS)
+    out = []
+    for ch in text:
+        mapped = _mapping_of(ch)
+        out.append(ch if mapped is None else mapped)
+    return "".join(out)
+```
+
+Continue `text_guard.py` with:
+
+```python
+def split_sentences(text):
+    """The text's sentences, so a failure can name one. At least one for non-blank text."""
+    sentences = []
+    start = 0
+    for match in _SENTENCE_END.finditer(text):
+        if match.end() > start:
+            sentences.append(text[start:match.end()])
+            start = match.end()
+    if start < len(text):
+        sentences.append(text[start:])
+    sentences = [sentence for sentence in sentences if sentence.strip()]
+    if sentences:
+        return sentences
+    return [text] if text.strip() else []
+
+
+def describe_rewrite(before, after):
+    """A one-line description of what protect changed, for the notice event and the book log."""
+    changes = []
+    spelled = _DEGREES.search(before) is not None
+    minus = "\u2212" in before
+    for ch in sorted(set(before) - set(after)):
+        if ch.isspace():
+            continue
+        if (ch == "°" and spelled) or (ch == "\u2212" and minus):
+            continue  # reported below by name, not as a dropped character
+        target = _mapping_of(ch)
+        if target is None:
+            continue
+        changes.append(f"{ch}→{target}" if target else f"{ch} dropped")
+    if spelled:
+        changes.insert(0, "°C/°F spelled out")
+    if minus:
+        changes.append("− → -")
+    return ", ".join(changes)
+
+
+def speakable(text, read):
+    """(phoneme pieces, text the voice will speak, description of the rewrite) for one chunk.
+
+    The chunk is phonemised as written first; only when that raises is it rewritten by protect and
+    tried again. If the rewrite still fails, the chunk is split into sentences and the first one
+    that still fails is named — Unspeakable is what the chapter fails with.
+    """
+    try:
+        pieces, spoken = read(text)
+        return pieces, spoken, ""
+    except Exception:
+        pass
+    guarded = protect(text)
+    try:
+        pieces, spoken = read(guarded)
+        return pieces, spoken, describe_rewrite(text, guarded)
+    except Exception as whole:
+        sentences = split_sentences(guarded)
+        failures = []
+        for position, sentence in enumerate(sentences, start=1):
+            try:
+                read(sentence)
+            except Exception as exc:
+                failures.append((position, sentence.strip(), f"{type(exc).__name__}: {exc}"))
+        if failures:
+            position, sentence, reason = failures[0]
+            raise Unspeakable(sentence, position, len(sentences), reason, more=len(failures) - 1) from whole
+        # The whole chunk failed but no sentence does on its own — name the chunk itself.
+        raise Unspeakable(text.strip() or guarded.strip(), 1, 1, f"{type(whole).__name__}: {whole}") from whole
+```
+
+- [ ] **Step 4: Run the test again**
+
+```bash
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/sr-text-guard.test.ts
+```
+
+Expected: all cases pass. If the Cyrillic case-mapping or the sorted order of
+`describe_rewrite` differs from an expectation, fix the expectation only if the *code* is right
+per the tables above — otherwise fix the code.
+
+- [ ] **Step 5: Repo checks**
+
+```bash
+pnpm lint
+pnpm typecheck
+```
+
+Expected: lint `0 errors`; typecheck exits 0.
+
+---
+
+### Task 3: Durations to positions — `timings.py`
+
+StyleTTS2 predicts one duration (in frames) per phoneme token and builds the audio from them —
+600 samples per frame, no drift over a sentence. `timings.py` turns what the renderer answers
+about each piece into the `(phoneme, start sample, end sample)` triples
+`scripts/phoneme_words.py` aligns words against. Standard library only.
+
+**Files:**
+- Create: `scripts/sr_styletts2/timings.py`
+- Test: `packages/server/src/lib/sr-timings.test.ts` (new)
+
+**Interfaces:**
+- Consumes: nothing but the standard library.
+- Produces (later tasks): `Piece = namedtuple("Piece", "tokens durations samples start")` — what
+  `serbian_tts.render` builds; `timed_pieces(pieces) -> [(phoneme, start_sample, end_sample)]` —
+  what the narrator feeds `chunk_words`; `to_ipa(phonemes)`; `key_text(tokens, latinize)`;
+  `SAMPLES_PER_FRAME = 600`.
+
+- [ ] **Step 1: Write the failing test**
+
+Create `packages/server/src/lib/sr-timings.test.ts`:
+
+```ts
+import { spawnSync } from "node:child_process";
+import { describe, expect, it } from "vitest";
+
+import { scriptPath } from "./paths.ts";
+
+// timings.py is standard library only, so the system python3 runs it. key_text gets a stub
+// transliteration here — the real latinize() needs espeakng_loader and is asserted in
+// sr-g2p.test.ts, which runs the main environment's interpreter.
+function timings(): Record<string, unknown> {
+  const program = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(scriptPath(""))})
+from sr_styletts2.timings import Piece, timed_pieces, to_ipa, key_text
+first = Piece(tokens=["<bos>", "k", "ɲ", "<eos>"], durations=[2, 3, 4, 5], samples=14 * 600, start=0)
+second = Piece(tokens=["<bos>", "i", "ɡ", "<eos>"], durations=[2, 2, 2, 2], samples=8 * 600, start=14 * 600 + 4800)
+drift = Piece(tokens=["<bos>", "a", "<eos>"], durations=[2, 3, 5], samples=10 * 300, start=0)
+print(json.dumps({
+    "timed": timed_pieces([first, second]),
+    "key": key_text(["Prva", "druga"], lambda t: t),
+    "ipa": to_ipa("\\ue000j\\ue001"),
+    "empty": timed_pieces([drift]),
+    "nothing": timed_pieces([]),
+}))
+`;
+  const run = spawnSync("python3", ["-c", program], { encoding: "utf-8" });
+  if (run.status !== 0) throw new Error(run.stderr);
+  return JSON.parse(run.stdout) as Record<string, unknown>;
+}
+
+describe("timings.timed_pieces", () => {
+  const r = timings();
+
+  it("places every phoneme token at its frames' samples, over the pause between pieces", () => {
+    // per_frame = (8400 + 4800) / (14 + 8) = 600 exactly. <bos>/<eos> take frames but no entry.
+    expect(r.timed).toEqual([
+      ["k", 1200, 3000],
+      ["ɲ", 3000, 5400],
+      ["i", 14400, 15600],
+      ["ɡ", 15600, 16800],
+    ]);
+  });
+
+  it("decodes the model's private-use phone codes to IPA", () => {
+    expect(r.ipa).toBe("aːjoʊ");
+  });
+
+  it("gives no timings when the durations do not describe the audio", () => {
+    expect(r.empty).toEqual([]);
+    expect(r.nothing).toEqual([]);
+  });
+
+  it("joins the written tokens back into the alignment key", () => {
+    expect(r.key).toBe("Prva druga");
+  });
+});
+```
+
+- [ ] **Step 2: Run it and watch it fail**
+
+```bash
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/sr-timings.test.ts
+```
+
+Expected: fails with `ModuleNotFoundError` (the harness throws on non-zero exit) — `timings.py`
+does not exist yet.
+
+- [ ] **Step 3: Write `timings.py`**
+
+Create `scripts/sr_styletts2/timings.py` with exactly:
+
+```python
+"""Sample positions for the model's per-phoneme durations — the bridge from acoustics to words.
+
+StyleTTS2 predicts one duration (in frames) per phoneme token and builds the audio from them, so
+the frames are the clock: 600 samples per frame, measured with no drift over a sentence in the
+audition. timed_pieces turns what the renderer answered about each piece — its tokens, durations
+and sample count — into the (phoneme, start sample, end sample) triples scripts/phoneme_words.py
+aligns words against. Standard library only, so it is testable with any python3.
+"""
+
+from collections import namedtuple
+
+SAMPLES_PER_FRAME = 600
+
+# The phonemiser encodes three phones espeak spells as digraphs (aː, oʊ, l̩) into private-use code
+# points the tokenizer was trained on (prepare_serbian_tts_g2p.py MULTI_PHONE_CODES). The word
+# aligner keeps only alphabetic characters, and a private-use code point is none — so the codes are
+# decoded back to their IPA, on the audio's tokens and on each word's own phonemes alike.
+PUA_TO_IPA = {"\ue000": "aː", "\ue001": "oʊ", "\ue002": "l̩"}
+
+# What the renderer answers about one piece: the phoneme tokens the audio was built from (<bos>
+# first, <eos> last), one duration in frames per token, the samples the piece produced, and where
+# the piece sits in the chunk's audio — the model's own 4800-sample pause between pieces is counted
+# in `start`.
+Piece = namedtuple("Piece", "tokens durations samples start")
+
+
+def to_ipa(phonemes):
+    return "".join(PUA_TO_IPA.get(c, c) for c in phonemes)
+
+
+def key_text(tokens, latinize):
+    """The chunk's written words, transliterated the way the phonemiser sees them.
+
+    written_word_spans pairs written and spoken tokens by their letters, and Cyrillic Књига never
+    equals Latin Knjiga: without this, every word of a Cyrillic chunk falls into one stretch with
+    its time shared out evenly — and still passes the thresholds. The original tokens go back into
+    the words before the timings are written; this is only the alignment key.
+    """
+    return " ".join(latinize(token) for token in tokens)
+
+
+def timed_pieces(pieces):
+    """(phoneme, start sample, end sample) for every phoneme token, chunk-relative.
+
+    The per-frame sample count is measured across the whole chunk (samples over durations); it
+    must stay within ±1 of SAMPLES_PER_FRAME or the durations do not describe the audio, and there
+    are no timings — the chunk falls back to sentence highlighting, as an engine without word
+    timings does. <bos> and <eos> take frames — the clock runs over them — but name no phoneme.
+    """
+    total_frames = sum(sum(piece.durations) for piece in pieces)
+    total_samples = sum(piece.samples for piece in pieces)
+    if not pieces or total_frames == 0 or total_samples == 0:
+        return []
+    per_frame = total_samples / total_frames
+    if abs(per_frame - SAMPLES_PER_FRAME) > 1:
+        return []
+    timed = []
+    for piece in pieces:
+        clock = 0
+        for token, duration in zip(piece.tokens, piece.durations):
+            if token not in ("<bos>", "<eos>"):
+                timed.append((
+                    to_ipa(token),
+                    piece.start + round(clock * per_frame),
+                    piece.start + round((clock + duration) * per_frame),
+                ))
+            clock += duration
+    return timed
+```
+
+- [ ] **Step 4: Run the test again**
+
+```bash
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/sr-timings.test.ts
+```
+
+Expected: all cases pass.
+
+- [ ] **Step 5: Repo checks**
+
+```bash
+pnpm lint
+pnpm typecheck
+```
+
+Expected: lint `0 errors`; typecheck exits 0.
+
+---
+
+### Task 4: The vendored package
+
+`scripts/sr_styletts2/` gains the model's release code, byte-identical where untouched, with the
+two modified files carrying only marked changes. Source for every copy is the audition's checkout
+of the release at the pinned revision
+(`data/auditions/sr-hr-2026-12-24/models/styletts2-76m-serbian/`, `.revision` =
+`5b451e8a938f94b4c38b6158fc72be74c67a0a09`) — copied verbatim, never re-typed.
+
+The g2p tests come first in this task because they test the module the task creates.
+
+**Files:**
+- Create: `scripts/sr_styletts2/{acoustic.py, Modules/istftnet.py, Modules/utils.py, normalize_serbian_numbers.py, config.json, plbert.json, vocabulary.json, LICENSE, LICENSE-StyleTTS2, NOTICE}` (byte-identical)
+- Create: `scripts/sr_styletts2/Modules/__init__.py` (empty — upstream ships `Modules` as a namespace package; a regular subpackage keeps the vendored import surface explicit)
+- Create: `scripts/sr_styletts2/prepare_serbian_tts_g2p.py` (vendored, modified)
+- Create: `scripts/sr_styletts2/serbian_tts.py` (vendored, modified)
+- Create: `scripts/sr_styletts2/README.md`
+- Test: `packages/server/src/lib/sr-g2p.test.ts` (new; extended by Task 6)
+
+**Interfaces:**
+- Consumes: `text_guard`/`timings` exist (Tasks 2–3); `num2words`/`espeakng-loader` in the env
+  (Task 1).
+- Produces (later tasks): `SerbianTTS(model_dir=ROOT, device="auto"|"cpu"|"mps"|"cuda"|torch.device,
+  weights_dir=None)` with `.phonemize(value, *, phonemes=False) -> list[str]`,
+  `.render(pieces, voice, *, with_timing=False) -> (signal, records|None)` where `records` is a
+  `list[timings.Piece]`, and `.synthesize(value, voice, *, phonemes=False)` (upstream-compatible,
+  `render(...)[0]`); `SerbianG2P.phonemize_transcript(text, {})`, `.spoken_text(text)`;
+  module-level `VOICES` (the nine names, in the model's order), `latinize`,
+  `espeak_data_parent()`.
+
+- [ ] **Step 1: Write the failing g2p test**
+
+Create `packages/server/src/lib/sr-g2p.test.ts`:
+
+```ts
+import { spawnSync } from "node:child_process";
+import { describe, expect, it } from "vitest";
+
+import { env } from "../env.ts";
+import { scriptPath } from "./paths.ts";
+
+const python = `${env.CONDA_ENV_PATH}/python`;
+
+// The vendored G2P needs espeakng-loader and num2words — the main environment's interpreter, the
+// way attention-words.test.ts runs attention_words.py. CI's test job points CONDA_ENV_PATH at a
+// stub venv that has neither, so the cases skip there instead of failing at collection.
+const g2pReady = spawnSync(python, ["-c", "import espeakng_loader, num2words"], { encoding: "utf-8" }).status === 0;
+if (!g2pReady) {
+  console.log("skipping the Serbian G2P cases: the main Python environment (espeakng-loader, num2words) is not built");
+}
+
+function g2p(input: Record<string, string>): Record<string, unknown> {
+  const program = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(scriptPath(""))})
+from sr_styletts2.prepare_serbian_tts_g2p import SerbianG2P, TOKEN_TO_ID, latinize, espeak_data_parent
+from sr_styletts2.timings import key_text
+g2p = SerbianG2P()
+data = json.load(sys.stdin)
+out = {}
+out["cyrl"] = g2p.phonemize_transcript(data["cyrl"], {})
+out["latn"] = g2p.phonemize_transcript(data["latn"], {})
+out["dz"] = g2p.phonemize_transcript(data["dz"], {})
+out["spokenNumber"] = g2p.spoken_text(data["spokenNumber"])
+out["spokenPlain"] = g2p.spoken_text(data["spokenPlain"])
+out["key"] = key_text(data["cyrl"].split(), latinize)
+out["link"] = str(espeak_data_parent())
+out["inventoryOk"] = all(c in TOKEN_TO_ID for c in out["cyrl"])
+print(json.dumps(out))
+`;
+  const run = spawnSync(python, ["-c", program], { input: JSON.stringify(input), encoding: "utf-8" });
+  if (run.status !== 0) throw new Error(run.stderr);
+  return JSON.parse(run.stdout) as Record<string, unknown>;
+}
+
+describe.skipIf(!g2pReady)("the vendored Serbian G2P", () => {
+  // The describe body runs at collection even when the suite is skipped, so the python call is
+  // guarded too — an empty record stands in where the environment is absent and no it() runs.
+  const r = g2pReady
+    ? g2p({
+        cyrl: "Књига је на столу.",
+        latn: "Knjiga je na stolu.",
+        dz: "ѕид",
+        spokenNumber: "Године 1943. године, 12,5% више.",
+        spokenPlain: "Књига је на столу.",
+      })
+    : ({} as Record<string, unknown>);
+
+  it("gives both Serbian scripts identical phonemes, inside the tokenizer's inventory", () => {
+    expect(r.cyrl).toBe(r.latn);
+    expect(r.cyrl).not.toBe("");
+    expect(r.inventoryOk).toBe(true);
+  });
+
+  it("carries the voiced affricate ѕ as its own phoneme", () => {
+    expect(r.dz).toContain("ʣ");
+  });
+
+  it("answers the text the voice will speak: Latin script, numbers expanded", () => {
+    expect(r.spokenNumber).not.toMatch(/[0-9]/);
+    expect(r.spokenNumber).not.toMatch(/[Ѐ-ӿ]/);
+    expect(r.spokenNumber).toMatch(/godine/i);
+    expect(r.spokenPlain).toBe("Knjiga je na stolu.");
+  });
+
+  it("aligns word timings on a transliterated copy of the chunk", () => {
+    expect(r.key).toBe("Knjiga je na stolu.");
+  });
+
+  it("reaches espeak through the package's own short link", () => {
+    expect(r.link).toBe(`/tmp/libratory-espeak-sr-${process.getuid()}`);
+  });
+});
+```
+
+- [ ] **Step 2: Run it and watch it fail**
+
+```bash
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/sr-g2p.test.ts
+```
+
+Expected: fails with `ModuleNotFoundError: ... 'sr_styletts2.prepare_serbian_tts_g2p'` (the
+package `__init__` exists from Task 2; the g2p module does not).
+
+- [ ] **Step 3: Copy the byte-identical files**
+
+```bash
+SRC="data/auditions/sr-hr-2026-12-24/models/styletts2-76m-serbian"
+DST="scripts/sr_styletts2"
+mkdir -p "$DST/Modules"
+for f in acoustic.py Modules/istftnet.py Modules/utils.py normalize_serbian_numbers.py \
+         config.json plbert.json vocabulary.json LICENSE LICENSE-StyleTTS2 NOTICE; do
+  cp "$SRC/$f" "$DST/$f"
+done
+: > "$DST/Modules/__init__.py"
+for f in acoustic.py Modules/istftnet.py Modules/utils.py normalize_serbian_numbers.py \
+         config.json plbert.json vocabulary.json LICENSE LICENSE-StyleTTS2 NOTICE; do
+  cmp "$SRC/$f" "$DST/$f" || echo "DIFFERS: $f"
+done
+echo "byte-identical check done"
+```
+
+Expected: no `DIFFERS:` lines.
+
+- [ ] **Step 4: Write the modified `prepare_serbian_tts_g2p.py`**
+
+This file is NOT byte-identical — do not `cp` it. Create
+`scripts/sr_styletts2/prepare_serbian_tts_g2p.py` as the upstream file
+(`data/auditions/sr-hr-2026-12-24/models/styletts2-76m-serbian/prepare_serbian_tts_g2p.py`)
+with exactly these five changes, each marked. Everything else stays as upstream.
+
+Change 1 — the module docstring becomes:
+
+```python
+"""Create a Latin transcript and character-per-phone manifest from clean.tsv.
+
+Vendored from adlinga/styletts2-76m-serbian at 5b451e8a938f94b4c38b6158fc72be74c67a0a09
+(Apache-2.0). Every local change is marked `# Vendored change:` — see README.md.
+"""
+```
+
+Change 2 — the imports: add `import os` after `import ctypes`, and the normaliser import becomes
+relative:
+
+```python
+import os  # Vendored change: the espeak link needs getuid
+```
+```python
+from .normalize_serbian_numbers import normalize_numbers  # Vendored change: relative import
+```
+
+Change 3 — after the `DZ_LETTER = re.compile("([ѕЅ])")` line, add:
+
+```python
+
+# Vendored change: espeak-ng keeps its data path in a fixed-size buffer, and a long venv path
+# (167 characters in the audition) truncates it — every phonemiser call then dies with
+# "Error processing file '…/phontab'" and the process exits with no Python error. The remedy is
+# the short symlink scripts/synthesize_piper_tts.py uses, under this package's own name: Piper's
+# link points at the data folder itself, this one at its parent, and two narration jobs must never
+# re-point one link under each other.
+def espeak_data_parent() -> Path:
+    real_parent = Path(espeakng_loader.get_data_path()).parent
+    link = Path(f"/tmp/libratory-espeak-sr-{os.getuid()}")
+    if not (link.is_symlink() and link.resolve() == real_parent.resolve()):
+        # The tts pool runs two narrators at once and either can land here. The link is made
+        # under a name of its own and swapped in with one rename, so neither ever removes a link
+        # the other has just made.
+        temp = link.with_name(f"{link.name}.{os.getpid()}")
+        try:
+            temp.unlink(missing_ok=True)
+            temp.symlink_to(real_parent)
+            os.replace(temp, link)
+        except OSError as exc:
+            # Another narrator may have swapped in a link of its own a moment ago. If it points
+            # where this one needs, the race resolved itself; anything else is a real failure.
+            if link.is_symlink() and link.resolve() == real_parent.resolve():
+                pass
+            else:
+                raise RuntimeError(f"Could not create the short espeak link {link} -> {real_parent}: {exc}") from exc
+    return link
+```
+
+Change 4 — in `SerbianG2P.__init__`, replace
+
+```python
+        data_parent = Path(espeakng_loader.get_data_path()).parent
+```
+
+with
+
+```python
+        data_parent = espeak_data_parent()  # Vendored change: short link, see espeak_data_parent
+```
+
+Change 5 — at the end of the `SerbianG2P` class (after `phonemize_transcript`, still inside the
+class), add:
+
+```python
+
+    # Vendored change: word timings map the words the voice speaks back to the ones written on the
+    # page, so the phonemiser also answers the text it will speak — Latin script with numbers
+    # expanded — separately from the phonemes. This is phonemize_transcript's non-phonemising half.
+    def _readable(self, part):
+        latin = normalize_numbers(latinize(protect_clusters(part)))
+        return re.sub(r"[+_]+", " ", latin).replace("/", " sleš ")
+
+    def spoken_text(self, text):
+        parts = DZ_LETTER.split(text)
+        encoded = []
+        for index, part in enumerate(parts):
+            if index % 2:
+                # The ѕ the phonemes carry as one affricate; the written side transliterates to "dz"
+                encoded.append("dz")
+            else:
+                readable = self._readable(part)
+                if readable and part[:1].isspace():
+                    readable = " " + readable
+                if readable and part[-1:].isspace():
+                    readable += " "
+                if not readable and part and part.isspace():
+                    readable = " "
+                encoded.append(readable)
+        return " ".join("".join(encoded).split())
+```
+
+Upstream's module-level `main()` (the clean.tsv dataset CLI) stays, byte-identical — it is inert
+behind `__name__` and keeps its imports used.
+
+- [ ] **Step 5: Write the modified `serbian_tts.py`**
+
+Create `scripts/sr_styletts2/serbian_tts.py` with exactly:
+
+```python
+"""Standalone Serbian StyleTTS2 inference.
+
+Vendored from adlinga/styletts2-76m-serbian at 5b451e8a938f94b4c38b6158fc72be74c67a0a09
+(Apache-2.0). Every local change is marked `# Vendored change:` — see README.md.
+"""
+import argparse
+import json
+from pathlib import Path
+
+import soundfile as sf
+import torch
+from safetensors.torch import load_file
+from torch import nn
+from transformers import AlbertConfig, AlbertModel
+
+from .acoustic import TextEncoder, ProsodyPredictor, synthesize_with_style  # Vendored change: relative imports
+from .Modules.istftnet import Decoder
+from .prepare_serbian_tts_g2p import SerbianG2P
+from .timings import Piece  # Vendored change: what render answers about each piece
+
+ROOT = Path(__file__).resolve().parent
+VOICES = ('dragana', 'fisherman', 'businessman', 'student', 'vendor', 'librarian', 'girl', 'instructor', 'presenter')
+PAUSE_SAMPLES = 24000 // 5  # Vendored change: named, so the piece records can count the inter-piece pause
+
+
+class SerbianTTS:
+    def __init__(self, model_dir=ROOT, device="auto", weights_dir=None):
+        root = Path(model_dir)
+        # Vendored change: the weights live in the hub cache (weights_dir); the code and the three
+        # small configs are vendored beside this file and always come from the package itself.
+        weights = Path(weights_dir) if weights_dir else root
+        self.device = torch.device(("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device)
+        config = json.loads((root / "config.json").read_text(encoding="utf-8"))
+        self.sample_rate = config["sample_rate"]
+        self.ids = json.loads((root / "vocabulary.json").read_text(encoding="utf-8"))["token_to_id"]
+        bert_config = AlbertConfig.from_json_file(str(root / "plbert.json"))
+        self.max_phones = bert_config.max_position_embeddings - 2
+        hidden = config["hidden_dim"]
+        self.net = nn.ModuleDict({
+            "bert": AlbertModel(bert_config, add_pooling_layer=False),
+            "bert_encoder": nn.Linear(bert_config.hidden_size, hidden),
+            "text_encoder": TextEncoder(hidden, 5, config["n_layer"], config["n_token"]),
+            "predictor": ProsodyPredictor(config["style_dim"], hidden, config["n_layer"],
+                                          config["max_dur"], config["dropout"]),
+            "decoder": Decoder(dim_in=hidden, style_dim=config["style_dim"], dim_out=config["n_mels"],
+                               **config["decoder"]),
+        })
+        self.net.load_state_dict(load_file(str(weights / "model.safetensors")), strict=True)
+        self.net.to(self.device).eval()
+        self.styles = {voice: load_file(str(weights / "voices" / f"{voice}.safetensors"))["style"].to(self.device)
+                       for voice in VOICES}
+        self.g2p = SerbianG2P()
+
+    # Vendored change: the phoneme pieces the audio is built from, answerable without rendering —
+    # the narrator phonemises a chunk first (where unspeakable text raises) and renders after.
+    def phonemize(self, value, *, phonemes=False):
+        phones = (value if phonemes else self.g2p.phonemize_transcript(value, {})).strip()
+        if not phones:
+            raise ValueError("Enter Serbian text or phonemes.")
+        unknown = sorted(set(phones) - self.ids.keys())
+        if unknown:
+            raise ValueError(f"Unsupported phoneme symbols: {unknown!r}")
+        pieces = []
+        while len(phones) > self.max_phones:
+            cut = phones.rfind(" ", 0, self.max_phones + 1)
+            if cut <= 0:
+                raise ValueError("Phoneme sequence exceeds the context length without a word break.")
+            pieces.append(phones[:cut])
+            phones = phones[cut:].lstrip()
+        pieces.append(phones)
+        return pieces
+
+    @torch.inference_mode()
+    def render(self, pieces, voice="dragana", *, with_timing=False):
+        """(audio, piece records) for phoneme pieces.
+
+        Each piece is one forward pass; the model's own 4800-sample pause between over-long pieces
+        is inserted here, so the piece records stay true to the audio they describe. The records
+        carry each piece's tokens, per-token durations and sample count — what timings.timed_pieces
+        turns into word-timing positions. The peak normalisation of the concatenated audio scales
+        every sample alike, so it moves no timing.
+        """
+        if voice not in self.styles:
+            raise ValueError(f"Unknown voice {voice!r}. Choose from {', '.join(VOICES)}.")
+        audio, records, start = [], [], 0
+        for index, piece in enumerate(pieces):
+            ids = [self.ids["<bos>"], *(self.ids[c] for c in piece), self.ids["<eos>"]]
+            tokens = torch.tensor([ids], device=self.device)
+            lengths = torch.tensor([len(ids)], device=self.device)
+            mask = torch.zeros_like(tokens, dtype=torch.bool)
+            text = self.net.text_encoder(tokens, lengths, mask)
+            bert = self.net.bert(tokens, attention_mask=(~mask).int()).last_hidden_state
+            prosody = self.net.bert_encoder(bert).transpose(-1, -2)
+            if with_timing:
+                signal, durations = synthesize_with_style(self.net, text, prosody, lengths, mask,
+                                                          self.styles[voice], return_durations=True)
+            else:
+                signal = synthesize_with_style(self.net, text, prosody, lengths, mask, self.styles[voice])
+            signal = signal.flatten().cpu()
+            if not torch.isfinite(signal).all() or signal.abs().max() < 1e-5:
+                raise RuntimeError("The model produced invalid or silent audio.")
+            audio.append(signal)
+            if with_timing:
+                records.append(Piece(tokens=["<bos>", *piece, "<eos>"], durations=durations.tolist(),
+                                     samples=len(signal), start=start))
+            if index < len(pieces) - 1:
+                audio.append(torch.zeros(PAUSE_SAMPLES))
+            start += len(signal) + PAUSE_SAMPLES
+        signal = torch.cat(audio)
+        signal = signal / signal.abs().max().clamp_min(1)
+        return (signal, records if with_timing else None)
+
+    def synthesize(self, value, voice="dragana", *, phonemes=False):
+        if voice not in self.styles:
+            raise ValueError(f"Unknown voice {voice!r}. Choose from {', '.join(VOICES)}.")
+        return self.render(self.phonemize(value, phonemes=phonemes), voice)[0]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--text")
+    inputs.add_argument("--phonemes", help="Use model phoneme codes directly")
+    parser.add_argument("--voice", choices=VOICES, default=VOICES[0])
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    parser.add_argument("--output", type=Path, default=Path("speech.wav"))
+    args = parser.parse_args()
+    if args.device == "cpu" or (args.device == "auto" and not torch.cuda.is_available()):
+        torch.set_num_threads(min(4, torch.get_num_threads()))
+    tts = SerbianTTS(device=args.device)
+    audio = tts.synthesize(args.text if args.text is not None else args.phonemes, args.voice,
+                           phonemes=args.phonemes is not None)
+    sf.write(args.output, audio.numpy(), tts.sample_rate)
+    print(args.output)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+(Upstream's `main()` stays, byte-identical in behaviour: with `weights_dir=None` it reads the
+weights from the package dir, which is the upstream layout.)
+
+- [ ] **Step 6: Write the vendoring README**
+
+Create `scripts/sr_styletts2/README.md` with exactly (the measurement table is appended by
+Task 9):
+
+```markdown
+# scripts/sr_styletts2
+
+Vendored from [adlinga/styletts2-76m-serbian](https://huggingface.co/adlinga/styletts2-76m-serbian)
+at `5b451e8a938f94b4c38b6158fc72be74c67a0a09` (published 2026-11-30; vendored 2026-12-24). The
+weights and the release code are Apache-2.0, the StyleTTS2-derived code is MIT (see
+`LICENSE-StyleTTS2`), the training data is CC-BY-4.0; `NOTICE` travels with the package. The
+narrator that runs it is `scripts/synthesize_sr_tts.py`; the bundle that downloads the weights is
+`serbian` in `scripts/models.py`.
+
+Byte-identical to upstream: `acoustic.py`, `Modules/istftnet.py`, `Modules/utils.py`,
+`normalize_serbian_numbers.py`, `config.json`, `plbert.json`, `vocabulary.json`, `LICENSE`,
+`LICENSE-StyleTTS2`, `NOTICE`. `Modules/__init__.py` is an empty file added so `Modules` is a
+regular subpackage; upstream ships it as a namespace package.
+
+Local changes (each marked `# Vendored change:` in the file):
+
+- `prepare_serbian_tts_g2p.py`: the phonemiser reaches espeak through the short symlink
+  `espeak_data_parent()` makes (`/tmp/libratory-espeak-sr-<uid>`), because espeak-ng keeps its
+  data path in a fixed-size buffer and a long venv path truncates it — measured at 167 characters
+  in the audition, every call dies with `Error processing file '…/phontab'` and no Python error.
+  `SerbianG2P.spoken_text`/`_readable` answer the text the voice will speak — Latin script with
+  numbers expanded — separately from the phonemes, which is what maps spoken words back to
+  written ones for the word timings. Imports are relative so the package imports as
+  `sr_styletts2`. Upstream's clean.tsv CLI stays; it is inert.
+- `serbian_tts.py`: weights load from `weights_dir` (the hub cache) while the code and configs
+  come from the package itself; `phonemize`/`render` split the upstream `synthesize` so the
+  narrator can phonemise first (where unspeakable text raises) and render after, and `render`
+  answers each piece's tokens and durations, inserting the model's 4800-sample pause between
+  pieces itself so the timings stay true. Imports are relative.
+
+Written for Libratory, not upstream: `text_guard.py` (the protective layer in front of the
+phonemiser), `timings.py` (per-phoneme durations to word-timing positions), `measure_placement.py`
+(development measurement, never imported by product code).
+```
+
+- [ ] **Step 7: Run the g2p test again**
+
+```bash
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/sr-g2p.test.ts
+```
+
+Expected: all five cases pass.
+
+- [ ] **Step 8: Import smoke, both interpreters**
+
+```bash
+python3 -c "import sys; sys.path.insert(0, 'scripts'); from sr_styletts2.text_guard import protect; from sr_styletts2.timings import timed_pieces; print('stdlib ok')"
+.venv/bin/python -c "import sys; sys.path.insert(0, 'scripts'); from sr_styletts2.serbian_tts import SerbianTTS, VOICES; print('torch ok', VOICES[0])"
+grep -c "Vendored change" scripts/sr_styletts2/prepare_serbian_tts_g2p.py scripts/sr_styletts2/serbian_tts.py
+```
+
+Expected: `stdlib ok`; `torch ok dragana`; counts `6` and `6` — each file carries one marker
+mention in its docstring plus five marked changes.
+
+- [ ] **Step 9: Repo checks**
+
+```bash
+pnpm lint
+pnpm typecheck
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/sr-text-guard.test.ts src/lib/sr-timings.test.ts src/lib/sr-g2p.test.ts
+```
+
+Expected: lint `0 errors`; typecheck exit 0; all three sr test files pass (the earlier tasks'
+tests stay green).
+
+---
+
+### Task 5: The `serbian` model bundle
+
+`scripts/models.py` reports what is cached and fetches on demand. The Serbian bundle names the
+revision in both directions — the narrator reads one pinned commit, so a status check of the
+default branch would not see it — and checks file by file, because `snapshot_download` answers
+"cached" as soon as the snapshot folder exists.
+
+**Files:**
+- Modify: `scripts/models.py`
+- Test: `packages/server/src/lib/model-bundles.test.ts` (extend)
+
+**Interfaces:**
+- Consumes: nothing new (`huggingface_hub` already imported lazily).
+- Produces (later tasks): a bundle `id: "serbian"` that `ModelBundleNotice id="serbian"` gates on
+  and `models.py --download serbian` fetches; constants `SR_REPO`/`SR_REVISION` that Task 9's
+  measurement imports.
+
+- [ ] **Step 1: Extend the failing test**
+
+In `packages/server/src/lib/model-bundles.test.ts`, replace the whole file with:
+
+```ts
+import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { scriptPath } from "./paths.ts";
+
+// The bundle table is Python data; the gates that read it are TypeScript strings. Renaming an id
+// on one side leaves the other silently ungated, which is what splitting "bulgarian" in two could
+// have done to the voice picker.
+const source = readFileSync(scriptPath("models.py"), "utf8");
+const bundle = (id: string) => source.match(new RegExp(`\\{[^{}]*"id": "${id}"[^{}]*\\}`, "s"));
+
+describe("scripts/models.py bundles", () => {
+  it("defines every id the app gates on", () => {
+    for (const id of ["extraction", "search", "bulgarian", "serbian"]) {
+      expect(bundle(id), `models.py has no "${id}" bundle`).not.toBeNull();
+    }
+  });
+
+  it("appends the Serbian bundle last, so nothing ahead of it changes order", () => {
+    expect(source.indexOf('"id": "serbian"')).toBeGreaterThan(source.indexOf('"id": "bulgarian"'));
+    const serbian = bundle("serbian")?.[0] ?? "";
+    expect(serbian).toContain('"label": "Serbian voice — Dragana and eight more narrators"');
+    expect(serbian).toContain('"approxMb": 305');
+    // The bundle block names the revision only through the module constants, so the hash is
+    // asserted on the file, where it is assigned — and the block is asserted to read the
+    // revision-bearing helpers it must call.
+    expect(source).toContain('SR_REVISION = "5b451e8a938f94b4c38b6158fc72be74c67a0a09"');
+    expect(serbian).toContain("_hf_revision_cached(SR_REPO, SR_REVISION, SR_FILES)");
+    expect(serbian).toContain("revision=SR_REVISION");
+  });
+});
+```
+
+- [ ] **Step 2: Run it and watch it fail**
+
+```bash
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/model-bundles.test.ts
+```
+
+Expected: `models.py has no "serbian" bundle`.
+
+- [ ] **Step 3: Modify `scripts/models.py`**
+
+Change 1 — `_hf_cached` gains a revision:
+
+```python
+def _hf_cached(repo_id: str, allow_patterns=None, revision=None) -> bool:
+    from huggingface_hub import snapshot_download
+    try:
+        path = snapshot_download(repo_id, local_files_only=True, allow_patterns=allow_patterns, revision=revision)
+    except Exception:
+        return False
+```
+
+(the body below the `try` — the partial-blob check and the comment above them — stays as it is).
+
+Change 2 — `_hf_fetch` gains a revision:
+
+```python
+def _hf_fetch(repo_id: str, allow_patterns=None, revision=None) -> None:
+    from huggingface_hub import snapshot_download
+    snapshot_download(repo_id, allow_patterns=allow_patterns, revision=revision)
+```
+
+Change 3 — after `_hf_repo_dir`, add:
+
+```python
+# The Serbian StyleTTS2 narrators: one repo, one pinned revision, ten files. The status check and
+# the download both name the revision, because the narrator reads that revision and a status check
+# of the default branch would not see it.
+SR_REPO = "adlinga/styletts2-76m-serbian"
+SR_REVISION = "5b451e8a938f94b4c38b6158fc72be74c67a0a09"
+SR_PATTERNS = ["model.safetensors", "voices/*.safetensors"]
+SR_VOICES = ("dragana", "fisherman", "businessman", "student", "vendor", "librarian", "girl", "instructor", "presenter")
+SR_FILES = ["model.safetensors", *(f"voices/{voice}.safetensors" for voice in SR_VOICES)]
+
+
+def _hf_revision_cached(repo_id: str, revision: str, filenames) -> bool:
+    """Whether every named file of one revision sits in the hub cache.
+
+    snapshot_download(local_files_only) answers as soon as the snapshot folder exists, which is
+    what _hf_cached's partial-blob check guards against; try_to_load_from_cache answers per file,
+    which is what a 305 MB bundle's download button needs — a half-finished fetch is not a voice.
+    """
+    try:
+        from huggingface_hub import try_to_load_from_cache
+        for filename in filenames:
+            # try_to_load_from_cache answers a cached path (a str), the _CACHED_NO_EXIST sentinel
+            # for a cached "not on hub", or None — only a path counts as installed.
+            if not isinstance(try_to_load_from_cache(repo_id, filename, revision=revision), str):
+                return False
+    except Exception:
+        return False
+    return True
+```
+
+Change 4 — append the bundle **last** in `BUNDLES` (after the `bulgarian` entry's closing `},`):
+
+```python
+    {
+        "id": "serbian",
+        "label": "Serbian voice — Dragana and eight more narrators",
+        "unlocks": "Dragana and eight more narrators for Serbian, Cyrillic and Latin, with every word timed",
+        "approxMb": 305,
+        "installed": lambda: _hf_revision_cached(SR_REPO, SR_REVISION, SR_FILES),
+        "download": lambda: _hf_fetch(SR_REPO, allow_patterns=SR_PATTERNS, revision=SR_REVISION),
+        "cacheDirs": lambda: [_hf_repo_dir(SR_REPO)],
+    },
+```
+
+It stays a dict literal with no nested braces — `model-bundles.test.ts` reads the file with a
+regex over exactly that shape. Appending last keeps `bundles[0]` the extraction bundle wherever
+status is read in order.
+
+- [ ] **Step 4: Run the test again**
+
+```bash
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/model-bundles.test.ts
+```
+
+Expected: all cases pass.
+
+- [ ] **Step 5: Read the status for real**
+
+```bash
+.venv/bin/python scripts/models.py --status
+```
+
+Expected: JSON with four entries, `extraction` first, `serbian` last with
+`"installed": false` (or `true` if this machine's cache already holds the weights — either is
+correct; the flag only follows the cache).
+
+- [ ] **Step 6: Repo checks**
+
+```bash
+pnpm lint
+pnpm typecheck
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/model-bundles.test.ts
+```
+
+Expected: lint `0 errors`; typecheck exit 0; the bundle test file passes.
+
+---
+
+### Task 6: The narrator script
+
+`scripts/synthesize_sr_tts.py` speaks a chunked chapter through the vendored package, with the
+same contract as `synthesize_mms_tts.py`: JSON events on stdout (`chunks`, `progress`, `done`,
+plus `notice` when a chunk was rewritten), `.partial` renamed when whole and removed on failure,
+resume from existing chunk audio, `HF_HUB_OFFLINE=1` honoured by the caller, one seed per chunk.
+Word timings ride on the model's durations; a rewrite is logged; an unspeakable sentence fails
+the run with its name in the error.
+
+**Files:**
+- Create: `scripts/synthesize_sr_tts.py`
+- Modify (test): `packages/server/src/lib/sr-g2p.test.ts` — the two weights-gated end-to-end cases
+- (the weights themselves arrive through the bundle downloaded in Step 2)
+
+**Interfaces:**
+- Consumes: everything Tasks 1–5 produced.
+- Produces (Task 7): a script the server spawns with `--input`, `--output`, `--voice`,
+  `--chunks-dir`; stdout events `chunks`/`progress`/`done`/`notice`; exit 1 with `Error: …` on
+  stderr for every failure, including the missing-weights message.
+
+- [ ] **Step 1: Extend the failing test**
+
+In `packages/server/src/lib/sr-g2p.test.ts`, add after the imports:
+
+```ts
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+```
+
+and after the `g2p` helper, before the first `describe`:
+
+```ts
+// The end-to-end case needs the weights. They come from the serbian bundle; absent, the case
+// skips and says so, like ocr-llm-bg-scan.test.ts does without its private fixture.
+const weightsPresent = (() => {
+  const status = spawnSync(python, [scriptPath("models.py"), "--status"], { encoding: "utf-8" });
+  try {
+    const bundles = JSON.parse(status.stdout) as { id: string; installed: boolean }[];
+    return bundles.find((b) => b.id === "serbian")?.installed === true;
+  } catch {
+    return false;
+  }
+})();
+if (!weightsPresent) {
+  console.log("skipping the Serbian narrator end-to-end case: the serbian bundle is not downloaded");
+}
+```
+
+and at the end of the file:
+
+```ts
+describe.skipIf(!weightsPresent)("the Serbian narrator end to end", () => {
+  it("narrates two chunks and times most of their words", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "sr-narrator-"));
+    const input = path.join(dir, "input.txt");
+    const output = path.join(dir, "ch000.wav");
+    const chunksDir = path.join(dir, "chunks");
+    await writeFile(input, "Књига је на столу.\fГодине 1943. у Београду је живело око 370.000 становника.", "utf-8");
+    const run = spawnSync(
+      python,
+      [scriptPath("synthesize_sr_tts.py"), "--input", input, "--output", output, "--voice", "dragana", "--chunks-dir", chunksDir],
+      { encoding: "utf-8", env: { ...process.env, HF_HUB_OFFLINE: "1" } },
+    );
+    expect(run.status, run.stderr).toBe(0);
+    // A successful run's stderr is empty: the two torch load warnings are silenced by message in
+    // the script, and anything left on stderr would sit at the top of a real failure's message.
+    expect(run.stderr).toBe("");
+    // Only lines that start a JSON object are events; espeak or a library may print otherwise.
+    const events = run.stdout.split("\n").filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line) as { type: string; total?: number });
+    expect(events[0]).toMatchObject({ type: "chunks", total: 2 });
+    expect(events.at(-1)).toMatchObject({ type: "done" });
+    expect(existsSync(output)).toBe(true);
+    const words = JSON.parse(await readFile(path.join(chunksDir, "chunk-001.words.json"), "utf-8")) as {
+      text: string; startMs: number; endMs: number;
+    }[];
+    expect(words.length).toBeGreaterThan(0);
+    const placed = words.filter((w) => w.endMs > w.startMs);
+    expect(placed.length / words.length).toBeGreaterThanOrEqual(0.85);
+    // Placed is not enough: inside a replace block every written token takes an equal share of one
+    // stretch (phoneme_words.py written_word_spans), which looks placed and times nothing. The
+    // four words of "Књига је на столу." read at real phoneme durations are not four equal quarters.
+    const durations = placed.map((w) => w.endMs - w.startMs);
+    expect(Math.max(...durations)).toBeGreaterThan(Math.min(...durations) * 1.5);
+    // The original Cyrillic token came back into the word — the alignment ran on the
+    // transliterated copy, the timings carry the page's own text.
+    expect(words[0]).toMatchObject({ text: "Књига" });
+    await rm(dir, { recursive: true, force: true });
+  }, 180_000);
+
+  it("splits an over-long chunk into pieces whose records and silence line up", async () => {
+    // In-process, because the assertions need the pieces the script only turns into audio: the
+    // model's 4800-sample pause is inserted by render, and both the piece records' starts and the
+    // silence between the pieces must agree with the audio they describe.
+    const program = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(scriptPath(""))})
+import numpy as np
+import torch
+from synthesize_sr_tts import select_device, weight_dir
+from sr_styletts2.serbian_tts import SerbianTTS
+
+tts = SerbianTTS(model_dir=${JSON.stringify(scriptPath("sr_styletts2"))}, device=select_device(), weights_dir=weight_dir(True))
+torch.manual_seed(0)
+pieces = tts.phonemize("Књига је написана у Београду, у Новом Саду и у Нишу. " * 12)
+signal, records = tts.render(pieces, "dragana", with_timing=True)
+sig = signal.numpy()
+silence = all(
+    bool(np.all(sig[records[i].start + records[i].samples:records[i + 1].start] == 0))
+    for i in range(len(records) - 1)
+)
+print(json.dumps({
+    "pieces": len(pieces),
+    "records": len(records),
+    "lenOk": len(sig) == sum(r.samples for r in records) + 4800 * (len(records) - 1),
+    "startsOk": all(records[i].start == records[i - 1].start + records[i - 1].samples + 4800 for i in range(1, len(records))),
+    "silenceOk": silence,
+}))
+`;
+    const run = spawnSync(python, ["-c", program], { encoding: "utf-8", env: { ...process.env, HF_HUB_OFFLINE: "1" } });
+    expect(run.status, run.stderr).toBe(0);
+    const r = JSON.parse(run.stdout) as { pieces: number; records: number; lenOk: boolean; startsOk: boolean; silenceOk: boolean };
+    expect(r.records).toBe(r.pieces);
+    expect(r.records).toBeGreaterThanOrEqual(2);
+    expect(r.lenOk).toBe(true);
+    expect(r.startsOk).toBe(true);
+    expect(r.silenceOk).toBe(true);
+  }, 300_000);
+});
+```
+
+- [ ] **Step 2: Download the weights through the bundle**
+
+```bash
+.venv/bin/python scripts/models.py --download serbian
+.venv/bin/python scripts/models.py --status | python3 -c "import json,sys; print([b['installed'] for b in json.load(sys.stdin) if b['id']=='serbian'])"
+```
+
+Expected: progress JSON while it runs (~305 MB, once), then `[True]`. If the machine cannot
+download (offline), stop and report — the weights-gated case will skip, and the audition-passage
+run below cannot happen either.
+
+Then prove the audition checkout's copy — which Task 4 copied byte-for-byte on the strength of
+its `.revision` file — really is the pinned revision: the hub cache's blob names are sha256
+hashes, so the checkout's hash must appear as a blob name.
+
+```bash
+HASH=$(shasum -a 256 data/auditions/sr-hr-2026-12-24/models/styletts2-76m-serbian/model.safetensors | cut -d' ' -f1)
+echo "checkout: $HASH"
+.venv/bin/python -c "
+from pathlib import Path
+from huggingface_hub.constants import HF_HUB_CACHE
+blobs = {p.name for p in (Path(HF_HUB_CACHE) / 'models--adlinga--styletts2-76m-serbian' / 'blobs').glob('*')}
+print('checkout hash is a hub blob:', '$HASH' in blobs)
+"
+```
+
+Expected: `checkout hash is a hub blob: True`. If it is `False`, stop and report — the vendored
+byte-identical files then describe a revision the checkout cannot prove it holds.
+
+- [ ] **Step 3: Run the test and watch it fail**
+
+```bash
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/sr-g2p.test.ts
+```
+
+Expected: both end-to-end cases fail because `scripts/synthesize_sr_tts.py` does not exist — the
+spawns exit non-zero and the harness raises their stderr (`can't open file …`). The g2p cases from
+Task 4 still pass.
+
+- [ ] **Step 4: Write the narrator**
+
+Create `scripts/synthesize_sr_tts.py` with exactly:
+
+```python
+#!/usr/bin/env python3
+"""Serbian narrator: StyleTTS2-76M (adlinga/styletts2-76m-serbian), nine preset voices, 24 kHz.
+
+The same contract as the other narrator scripts (synthesize_mms_tts.py): JSON events on stdout
+(chunks, progress, done — plus notice when a chunk had to be rewritten), chunks separated by \f in
+the input file, audio streamed into <output>.partial and renamed when whole, resume from the chunk
+files, HF_HUB_OFFLINE=1 set by the caller. Word timings come from the model's own per-phoneme
+durations: scripts/sr_styletts2/timings.py places them, scripts/phoneme_words.py aligns the words,
+on a transliterated copy of the chunk so Cyrillic text places too. No --speed: the model has no
+speed parameter.
+"""
+
+import argparse
+import json
+import os
+import sys
+import warnings
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+import torch
+
+# The model's load prints two torch warnings on stderr, every run: weight_norm's FutureWarning and
+# the LSTM dropout UserWarning (the predictor stacks dropout on a one-layer LSTM). The server
+# buffers stderr and turns it into the job's error only on a non-zero exit, so they would sit at
+# the top of every real failure's message. Silenced by message, never a blanket ignore.
+warnings.filterwarnings("ignore", message=r"`torch\.nn\.utils\.weight_norm` is deprecated")
+warnings.filterwarnings("ignore", message=r"dropout option adds dropout after all but last recurrent layer")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from chunk_io import load_existing_chunk, read_chunks, write_chunk_manifest, write_chunk_words  # noqa: E402
+from phoneme_words import chunk_words  # noqa: E402
+from sr_styletts2.prepare_serbian_tts_g2p import latinize  # noqa: E402
+from sr_styletts2.serbian_tts import SerbianTTS, VOICES  # noqa: E402
+from sr_styletts2.text_guard import speakable  # noqa: E402
+from sr_styletts2.timings import key_text, timed_pieces, to_ipa  # noqa: E402
+
+SR_REPO = "adlinga/styletts2-76m-serbian"
+SR_REVISION = "5b451e8a938f94b4c38b6158fc72be74c67a0a09"
+PAUSE_MS = 250
+SEED = 0
+MISSING = "The Serbian narrators are not downloaded — open the voice picker's Serbian pane and press Download (about 305 MB, once)"
+
+
+def select_device() -> torch.device:
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def weight_dir(local_only: bool) -> Path:
+    """The cached snapshot holding model.safetensors and the voice files, at the pinned revision.
+
+    Every voice file is resolved, not just the one being read: SerbianTTS loads all nine styles,
+    and a hand-run without HF_HUB_OFFLINE would otherwise download one voice and die with a raw
+    file error on the second.
+    """
+    from huggingface_hub import hf_hub_download
+
+    try:
+        model_path = Path(hf_hub_download(SR_REPO, "model.safetensors", revision=SR_REVISION, local_files_only=local_only))
+        for name in VOICES:
+            hf_hub_download(SR_REPO, f"voices/{name}.safetensors", revision=SR_REVISION, local_files_only=local_only)
+    except Exception as exc:
+        raise RuntimeError(MISSING) from exc
+    return model_path.parent
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Synthesize Serbian text to WAV using StyleTTS2-76M")
+    parser.add_argument("--input", required=True, help="Path to chunked input text file")
+    parser.add_argument("--output", required=True, help="Path to output WAV file")
+    parser.add_argument("--voice", required=True, help="Voice name (one of the nine preset voices)")
+    parser.add_argument("--chunks-dir", default=None, help="Optional directory to persist per-chunk WAV previews")
+    args = parser.parse_args()
+
+    if args.voice not in VOICES:
+        raise RuntimeError(f"Unsupported Serbian StyleTTS2 voice: {args.voice}")
+
+    local_only = os.environ.get("HF_HUB_OFFLINE") == "1"
+    device = select_device()
+    if device.type == "cpu":
+        torch.set_num_threads(min(4, torch.get_num_threads()))
+
+    package_root = Path(__file__).resolve().parent / "sr_styletts2"
+    tts = SerbianTTS(model_dir=package_root, device=device, weights_dir=weight_dir(local_only))
+    sample_rate = tts.sample_rate
+
+    def phonemize_word(token: str) -> str:
+        # A word that fails alone has no phonemes to place; it costs its place, not the chunk
+        try:
+            return to_ipa(tts.g2p.phonemize_transcript(token, {}))
+        except Exception:
+            return ""
+
+    def read(value):
+        return tts.phonemize(value), tts.g2p.spoken_text(value)
+
+    chunks = read_chunks(args.input)
+    if args.chunks_dir:
+        write_chunk_manifest(args.chunks_dir, chunks)
+    print(json.dumps({"type": "chunks", "total": len(chunks)}), flush=True)
+
+    if not chunks:
+        raise RuntimeError("No audio chunks were produced")
+
+    silence = np.zeros(int(sample_rate * PAUSE_MS / 1000), dtype=np.float32)
+    # Streamed to disk rather than held: a long chapter's float32 audio runs to a gigabyte
+    partial_output = args.output + ".partial"
+    total_samples = 0
+    out = sf.SoundFile(partial_output, "w", samplerate=sample_rate, channels=1, format="WAV")
+
+    for index, chunk in enumerate(chunks, start=1):
+        # A chunk spoken before word timings existed is spoken again; the model re-reads it in well under a second
+        waveform = load_existing_chunk(args.chunks_dir, index, needs_words=True)
+        if waveform is None:
+            # One seed per chunk: a resumed run reads the same chapter the first one did
+            torch.manual_seed(SEED + index)
+            pieces, spoken, rewritten = speakable(chunk, read)
+            if rewritten:
+                print(json.dumps({"type": "notice", "message": f"Chunk {index} rewritten for the Serbian voice: {rewritten}"}), flush=True)
+            signal, records = tts.render(pieces, args.voice, with_timing=True)
+            if device.type == "mps":
+                # Each chunk is a new shape, and the MPS allocator otherwise caches every freed buffer
+                torch.mps.empty_cache()
+            waveform = signal.numpy()
+            timed = timed_pieces(records)
+
+            if args.chunks_dir:
+                os.makedirs(args.chunks_dir, exist_ok=True)
+                sf.write(os.path.join(args.chunks_dir, f"chunk-{index:03d}.wav"), waveform, sample_rate)
+                try:
+                    # Aligned on a transliterated copy of the chunk — Cyrillic Књига never equals
+                    # Latin Knjiga by letter — with the original tokens put back before the timings
+                    # are written, so the sync map carries the page's own words.
+                    words = chunk_words(key_text(chunk.split(), latinize), spoken, phonemize_word, timed, sample_rate)
+                    for word, token in zip(words, chunk.split()):
+                        word["text"] = token
+                except Exception as exc:  # timings are a bonus; a failure costs them, not the chapter
+                    print(f"word timings failed for chunk {index}: {exc}", file=sys.stderr)
+                    words = []
+                write_chunk_words(args.chunks_dir, index, words)
+
+        out.write(waveform)
+        total_samples += len(waveform)
+        if index < len(chunks):
+            out.write(silence)
+            total_samples += len(silence)
+
+        total_seconds = round(total_samples / sample_rate, 1)
+        print(json.dumps({"type": "progress", "chunk": index, "totalChunks": len(chunks), "audioSeconds": total_seconds}), flush=True)
+
+    out.close()
+    os.replace(partial_output, args.output)
+    total_seconds = round(total_samples / sample_rate, 1)
+    print(json.dumps({"type": "done", "audioSeconds": total_seconds, "chunks": len(chunks)}), flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+```
+
+- [ ] **Step 5: Run the test again**
+
+```bash
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/sr-g2p.test.ts
+```
+
+Expected: all cases pass, including the two end-to-end ones (two model loads — tens of seconds;
+the timeouts cover them).
+
+- [ ] **Step 6: Measure the first run in the shipping environment**
+
+The audition's realtime figures came from its own venv, not from the environment this plan ships
+in. Record what the main `.venv` actually does, so Task 9's table and Task 10's prose name a
+measured environment instead of a borrowed one:
+
+```bash
+HF_HUB_OFFLINE=1 .venv/bin/python - <<'PY'
+import sys, time
+from pathlib import Path
+import numpy as np
+import torch
+import transformers
+sys.path.insert(0, "scripts")
+from synthesize_sr_tts import select_device, weight_dir
+from sr_styletts2.serbian_tts import SerbianTTS
+
+print("torch", torch.__version__, "| transformers", transformers.__version__, "| numpy", np.__version__)
+device = select_device()
+started = time.perf_counter()
+tts = SerbianTTS(model_dir=Path("scripts/sr_styletts2"), device=device, weights_dir=weight_dir(True))
+print(f"load {time.perf_counter() - started:.2f}s on {device}")
+audio = 0.0
+for label, text in (("first call", "Књига је написана 1943. године у Београду, граду на две реке."),
+                    ("warm call", "Књига је написана 1943. године у Новом Саду, граду на Дунаву.")):
+    torch.manual_seed(0)
+    started = time.perf_counter()
+    signal, _records = tts.render(tts.phonemize(text), "dragana", with_timing=True)
+    elapsed = time.perf_counter() - started
+    audio = len(signal) / tts.sample_rate
+    print(f"{label}: {elapsed:.2f}s for {audio:.2f}s of audio ({audio / elapsed:.1f}x realtime)")
+PY
+```
+
+Expected: `torch 2.13.0 | transformers 4.57.6 | numpy 1.26.4`, load ~7.8 s, and the controller's
+reference run measured 6.9× realtime on the first call (MPS warm-up included) and 20.3× warm.
+Record what this run prints; keep the versions with the numbers. If the model fails to load or
+renders here, stop and report — the whole plan's premise is that it runs in this environment.
+
+- [ ] **Step 7: Run the audition passages, both scripts**
+
+Chunk a passage the way the server will (`tts-chunks.ts` has no imports, so node runs it
+directly — Node 22.22 strips types by default), then narrate it. The scratch directories are
+removed first, so a re-run after a code fix never resumes from another build's chunks:
+
+```bash
+rm -rf /tmp/sr-cyrl-chunked.txt /tmp/sr-cyrl.wav /tmp/sr-cyrl-chunks
+PASSAGE=data/auditions/sr-hr-2026-12-24/passages/sr-cyrl.txt \
+OUT=/tmp/sr-cyrl-chunked.txt \
+node --input-type=module -e '
+import { readFileSync, writeFileSync } from "node:fs";
+import { chunkTextForTts } from "./packages/server/src/lib/tts-chunks.ts";
+const chunks = chunkTextForTts(readFileSync(process.env.PASSAGE, "utf-8"), { maxChars: 180, minChars: 40 });
+writeFileSync(process.env.OUT, chunks.join("\f"));
+console.log(`${chunks.length} chunks`);
+'
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/synthesize_sr_tts.py \
+  --input /tmp/sr-cyrl-chunked.txt --output /tmp/sr-cyrl.wav --voice dragana --chunks-dir /tmp/sr-cyrl-chunks
+```
+
+Expected: `{"type": "chunks", "total": N}`, then a `progress` line per chunk, then
+`{"type": "done", …}`; `/tmp/sr-cyrl.wav` exists. Then repeat with `sr-latn.txt` →
+`/tmp/sr-latn-chunked.txt` / `/tmp/sr-latn.wav` / `/tmp/sr-latn-chunks`. Then show the timings
+beside the audio:
+
+```bash
+python3 -c 'import json; words = json.load(open("/tmp/sr-cyrl-chunks/chunk-001.words.json")); placed = [w for w in words if w["endMs"] > w["startMs"]]; print(f"{len(placed)} of {len(words)} words placed"); print(words[:3])'
+```
+
+Expected: most words placed; the first entries carry Cyrillic `text` with ms ranges. If a chunk's
+word timings are missing (`words` empty) or the placed share is far below 0.85, print the
+narrator's stderr and stop — that is a real defect in the timing chain, not something to tune
+around.
+
+- [ ] **Step 8: Repo checks**
+
+```bash
+pnpm lint
+pnpm typecheck
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/sr-text-guard.test.ts src/lib/sr-timings.test.ts src/lib/sr-g2p.test.ts
+```
+
+Expected: lint `0 errors`; typecheck exit 0; all three files pass.
+
+---
+
+### Task 7: Server wiring
+
+`lib/voice-catalog.ts` gains the nine voices and the prefix row; `lib/tts.ts` gains the engine,
+its chunk limits, the `notice` event and the preview branch; `lib/mcp-server.ts` names the
+Serbian narrators in `list_voices`. The dispatch passes no `pythonBin` (the main environment) and
+no `--speed`.
+
+**Files:**
+- Modify: `packages/server/src/lib/voice-catalog.ts`
+- Modify: `packages/server/src/lib/tts.ts`
+- Modify: `packages/server/src/lib/mcp-server.ts`
+- Test: `packages/server/src/lib/tts-sr-dispatch.test.ts` (new)
+- Test (extend): `packages/server/src/lib/tts.test.ts`, `packages/server/src/lib/voice-catalog.test.ts`,
+  `packages/server/src/lib/paths.test.ts`, `packages/server/src/lib/document-narration.test.ts`,
+  `packages/server/src/mcp-routes.test.ts`
+
+**Interfaces:**
+- Consumes: `scripts/synthesize_sr_tts.py` (Task 6), the `serbian` bundle id (Task 5).
+- Produces (Task 8): `ENGINE_PREFIXES` row and `narratorVoices` entries the web picker reads;
+  `SR_CHUNKS` exported from `tts.ts`.
+
+- [ ] **Step 1: Write the failing dispatch test**
+
+Create `packages/server/src/lib/tts-sr-dispatch.test.ts`:
+
+```ts
+import { EventEmitter } from "node:events";
+import path from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+type MockProc = EventEmitter & {
+  stdout: EventEmitter;
+  stderr: EventEmitter;
+  kill: ReturnType<typeof vi.fn>;
+};
+
+const { mockWriteFile, mockRm, mockSpawn, procs } = vi.hoisted(() => ({
+  mockWriteFile: vi.fn(async () => {}),
+  // tts.ts calls rm on every non-zero close, to take the .partial file away — the failure case
+  // below reaches it, so the mock has to provide it.
+  mockRm: vi.fn(async () => {}),
+  procs: [] as MockProc[],
+  mockSpawn: vi.fn(() => {
+    const stdout = new EventEmitter();
+    const stderr = new EventEmitter();
+    const proc = new EventEmitter() as MockProc;
+
+    proc.stdout = stdout;
+    proc.stderr = stderr;
+    proc.kill = vi.fn();
+
+    procs.push(proc);
+    return proc;
+  }),
+}));
+
+vi.mock("node:fs/promises", () => ({
+  writeFile: mockWriteFile,
+  rm: mockRm,
+}));
+
+vi.mock("node:child_process", () => ({
+  spawn: mockSpawn,
+}));
+
+vi.mock("node:readline", () => ({
+  createInterface: ({ input }: { input: EventEmitter }) => ({
+    on(event: string, callback: (line: string) => void) {
+      input.on(event, callback);
+      return this;
+    },
+    close() {},
+  }),
+}));
+
+vi.mock("./kokoro.ts", () => ({
+  synthesize: vi.fn(async () => {}),
+  KokoroAbortedError: class KokoroAbortedError extends Error {},
+}));
+
+import { env } from "../env.ts";
+import { synthesize } from "./tts.ts";
+
+async function flushAsyncWork() {
+  await new Promise((resolve) => setImmediate(resolve));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+describe("tts Serbian StyleTTS2 dispatcher", () => {
+  beforeEach(() => {
+    mockSpawn.mockClear();
+    mockWriteFile.mockClear();
+    mockRm.mockClear();
+    procs.length = 0;
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("runs the Serbian script on the main Python env, with no --speed and the Serbian chunk limits", async () => {
+    const log = vi.fn(async () => {});
+    // 240 characters in one sentence: SENTENCE_CHUNKS (240) would keep it whole, SR_CHUNKS (180) splits it
+    const inputText = "Књига ".repeat(40);
+
+    const run = synthesize({
+      inputText,
+      outputPath: "/tmp/out.wav",
+      voice: "sr-styletts2:dragana",
+      speed: 1,
+      log,
+    });
+
+    await flushAsyncWork();
+
+    expect(log).toHaveBeenCalledWith("Starting Serbian StyleTTS2 synthesis (40 words, voice: dragana, fixed speed)");
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+    const [cmd, spawnArgs, options] = mockSpawn.mock.calls[0] as unknown as [string, string[], { env: Record<string, string> }];
+    expect(cmd).toBe(path.join(env.CONDA_ENV_PATH, "python"));
+    expect(spawnArgs[0]).toMatch(/synthesize_sr_tts\.py$/);
+    expect(spawnArgs).toContain("dragana");
+    expect(spawnArgs.join(" ")).not.toContain("--speed");
+    expect(options.env.HF_HUB_OFFLINE).toBe("1");
+    const written = mockWriteFile.mock.calls[0]?.[1] as string;
+    expect(written).toContain("\f");
+
+    procs[0]?.stdout.emit("line", JSON.stringify({ type: "chunks", total: 2 }));
+    procs[0]?.stdout.emit("line", JSON.stringify({ type: "notice", message: "Chunk 1 rewritten for the Serbian voice: 🚗 dropped" }));
+    procs[0]?.stdout.emit("line", JSON.stringify({ type: "progress", chunk: 1, totalChunks: 2, audioSeconds: 1 }));
+    procs[0]?.stdout.emit("line", JSON.stringify({ type: "done", audioSeconds: 2, chunks: 2 }));
+    procs[0]?.emit("close", 0);
+    await run;
+    expect(log).toHaveBeenCalledWith("Chunk 1 rewritten for the Serbian voice: 🚗 dropped");
+    expect(log).toHaveBeenCalledWith("Synthesis complete — 2s of audio in 2 chunks");
+  });
+
+  it("fails with the script's missing-weights message on stderr", async () => {
+    const run = synthesize({
+      inputText: "Књига је на столу.",
+      outputPath: "/tmp/out.wav",
+      voice: "sr-styletts2:dragana",
+      speed: 1,
+    });
+    await flushAsyncWork();
+    procs[0]?.stderr.emit("line", "Error: The Serbian narrators are not downloaded — open the voice picker's Serbian pane and press Download (about 305 MB, once)");
+    procs[0]?.emit("close", 1);
+    await expect(run).rejects.toThrow(/Serbian narrators are not downloaded/);
+  });
+
+  it("refuses a voice that is not one of the nine before spawning", async () => {
+    await expect(synthesize({
+      inputText: "Књига је на столу.",
+      outputPath: "/tmp/out.wav",
+      voice: "sr-styletts2:nobody",
+      speed: 1,
+    })).rejects.toThrow(/Unsupported voice ID/);
+    expect(mockSpawn).not.toHaveBeenCalled();
+  });
+});
+```
+
+- [ ] **Step 2: Watch it fail**
+
+```bash
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/tts-sr-dispatch.test.ts
+```
+
+Expected: the first two cases fail — `parseTtsVoice` throws `Unsupported voice ID` today, so the
+first case fails on the `Starting …` assertion (never reached) and the third case **passes**
+already (the rejection message matches). If all three fail for the parse reason, that is fine —
+the point is they fail before the wiring lands.
+
+- [ ] **Step 3: Wire `voice-catalog.ts`**
+
+Change 1 — immediately **above** the `narratorVoices` array (which spreads them, so they must be
+defined first), add:
+
+```ts
+// adlinga/styletts2-76m-serbian at a pinned revision: nine preset voices in the model's own
+// order. No gender is published for them, and none is guessed from a name.
+export const SR_VOICES = [
+  "dragana",
+  "fisherman",
+  "businessman",
+  "student",
+  "vendor",
+  "librarian",
+  "girl",
+  "instructor",
+  "presenter",
+] as const;
+
+export const serbianVoices: Voice[] = SR_VOICES.map((name) => ({
+  id: `sr-styletts2:${name}`,
+  label: name.charAt(0).toUpperCase() + name.slice(1),
+  gender: null,
+  grade: "76M",
+  supportsSpeed: false,
+  note: "StyleTTS2-76M",
+  language: "sr",
+}));
+```
+
+Change 2 — `narratorVoices` gains them at the end:
+
+```ts
+export const narratorVoices: Voice[] = [
+  { id: "bg-mms:bul", label: "MMS Bulgarian (Meta)", gender: null, grade: "VITS", supportsSpeed: false, note: "Meta MMS" },
+  { id: "bg-piper:dimitar", label: "Dimitar (Piper)", gender: "M", grade: "VITS", supportsSpeed: true, note: "Piper, CPU", requiresEngine: "piper" },
+  { id: "bg-bgtts:female", label: "BgTTS-38M female", gender: "F", grade: "38M", supportsSpeed: false, note: "BgTTS-38M V2, CPU", requiresEngine: "bgtts" },
+  { id: "bg-bgtts:male", label: "BgTTS-38M male", gender: "M", grade: "38M", supportsSpeed: false, note: "BgTTS-38M V2, CPU", requiresEngine: "bgtts" },
+  { id: "bg-bgtts:male2", label: "BgTTS-38M male 2", gender: "M", grade: "38M", supportsSpeed: false, note: "BgTTS-38M V2, CPU", requiresEngine: "bgtts" },
+  ...serbianVoices,
+];
+```
+
+Change 3 — `ENGINE_PREFIXES` gains its row before the `bg-` catch-all:
+
+```ts
+  { prefix: "bg-piper:", engine: "narrators", supportsSpeed: true },
+  { prefix: "sr-styletts2:", engine: "narrators", supportsSpeed: false },
+  { prefix: "bg-", engine: "narrators", supportsSpeed: false },
+```
+
+Change 4 — `languageOfStaticVoice` answers for the prefix:
+
+```ts
+export function languageOfStaticVoice(voiceId: string): string {
+  if (voiceId.startsWith("bg-")) return "bg";
+  if (voiceId.startsWith("sr-styletts2:")) return "sr";
+  if (voiceId.startsWith("kokoro:")) {
+    return KOKORO_LANGUAGE_BY_PREFIX[voiceId.charAt("kokoro:".length)] ?? "en";
+  }
+  return "en";
+}
+```
+
+Change 5 — `voiceHasWordTiming`'s first branch and its comment:
+
+```ts
+  // The Serbian StyleTTS2 narrators come from their per-phoneme durations the way Piper's do.
+  // Pocket, MMS and the macOS voices give chunk boundaries only.
+  export function voiceHasWordTiming(voiceId: string, language?: string | null): boolean {
+    if (voiceId.startsWith("bg-piper:") || voiceId.startsWith("bg-bgtts:") || voiceId.startsWith("loudkit:") || voiceId.startsWith("sr-styletts2:")) return true;
+```
+
+(only the `if` line changes inside the function; the two comment sentences above it are added to
+the existing comment block — the first sentence replaces the old "Pocket, MMS and the macOS
+voices give chunk boundaries only." line's position, so the comment reads: the existing
+paragraph, then `// The Serbian StyleTTS2 narrators come from their per-phoneme durations the way
+Piper's do. Pocket, MMS and the macOS voices give chunk boundaries only.` as its final two lines.)
+
+- [ ] **Step 4: Wire `tts.ts`**
+
+Change 1 — the tts-chunks import gains the type:
+
+```ts
+import { chunkTextForTts, SENTENCE_CHUNKS, type ChunkLimits } from "./tts-chunks.ts";
+```
+
+Change 2 — the voice-catalog import gains `SR_VOICES`:
+
+```ts
+import { ENGINE_PREFIXES, loudkitVoiceLanguage, SR_VOICES, type LocalEngine } from "./voice-catalog.ts";
+```
+
+Change 3 — after `const LOUDKIT_SCRIPT = …`:
+
+```ts
+const SR_SCRIPT = scriptPath("synthesize_sr_tts.py");
+```
+
+Change 4 — after `const BULGARIAN_PREVIEW_TEXT = …`:
+
+```ts
+// The model's context is 254 phonemes; a standard 240-character Cyrillic chunk transliterates to
+// more than that, so this engine chunks at 180 characters. Its own limits, no other engine's.
+export const SR_CHUNKS: ChunkLimits = { maxChars: 180, minChars: 40 };
+```
+
+Change 5 — after `const BG_PIPER_VOICES = …`:
+
+```ts
+const SR_STYLETTS2_VOICES = new Set<string>(SR_VOICES);
+```
+
+(`Set<string>`, not `Set(SR_VOICES)`: on an `as const` tuple the inferred element type is the
+union of the nine literals, and `parseTtsVoice` calls `.has(voice)` with a plain `string`.)
+
+Change 6 — `ParsedTtsVoice`'s engine union:
+
+```ts
+type ParsedTtsVoice = {
+  engine: "kokoro" | "bg-mms" | "bg-bgtts" | "bg-piper" | "sr-styletts2" | "say" | "cartesia" | "elevenlabs" | "pocket" | "loudkit";
+  voice: string;
+  raw: string;
+};
+```
+
+Change 7 — in `parseTtsVoice`, after the `bg-piper` branch:
+
+```ts
+  if (rawVoice.startsWith("sr-styletts2:")) {
+    const voice = rawVoice.slice("sr-styletts2:".length);
+    if (!SR_STYLETTS2_VOICES.has(voice)) {
+      throw new Error(`Unsupported voice ID: ${rawVoice}`);
+    }
+    return { engine: "sr-styletts2", voice, raw: rawVoice };
+  }
+```
+
+Change 8 — in `getPreviewTextForVoice`, before the final `return BULGARIAN_PREVIEW_TEXT;`:
+
+```ts
+  if (resolved.engine === "sr-styletts2") {
+    return previewTextFor("sr");
+  }
+```
+
+Change 9 — in `synthesize`, before the final (bg-mms fallthrough) call:
+
+```ts
+  if (resolved.engine === "sr-styletts2") {
+    await synthesizeChunkedBackend({
+      backendName: "Serbian StyleTTS2",
+      scriptPath: SR_SCRIPT,
+      inputText,
+      outputPath,
+      voice: resolved.voice,
+      speed,
+      chunkPreviewDir,
+      chunkPreviewUrlBase,
+      chunkLimits: SR_CHUNKS,
+      log,
+      onProgress,
+      signal,
+    });
+    return;
+  }
+```
+
+(no `pythonBin` — the main environment; no `extraArgs`, so no `--speed`.)
+
+Change 10 — `synthesizeChunkedBackend` takes chunk limits:
+
+```ts
+async function synthesizeChunkedBackend({
+  backendName,
+  scriptPath,
+  pythonBin: pythonBinOverride,
+  missingHint,
+  inputText,
+  outputPath,
+  voice,
+  extraArgs = [],
+  speedLabel = "fixed speed",
+  chunkPreviewDir = null,
+  chunkPreviewUrlBase = null,
+  chunkLimits = SENTENCE_CHUNKS,
+  log = noopLog,
+  onProgress = noopProgress,
+  signal,
+}: SynthesizeOptions & {
+  backendName: string;
+  scriptPath: string;
+  pythonBin?: string;
+  /** Said instead of a bare ENOENT when the engine's own venv was never built. */
+  missingHint?: string;
+  extraArgs?: string[];
+  speedLabel?: string;
+  chunkLimits?: ChunkLimits;
+}): Promise<void> {
+  const chunks = chunkTextForTts(inputText, chunkLimits);
+```
+
+(the destructure gains `chunkLimits = SENTENCE_CHUNKS,`; the type gains the optional field; the
+`chunkTextForTts` call at what is line 476 today uses `chunkLimits` instead of `SENTENCE_CHUNKS`.)
+
+Change 11 — the stdout handler relays a `notice` event to the log, after the `done` branch:
+
+```ts
+        } else if (data.type === "notice") {
+          void log(data.message);
+        }
+```
+
+- [ ] **Step 5: Wire `mcp-server.ts`**
+
+In the `list_voices` description (the string starting "Every narrator voice this installation can
+use…"), change the two sentences:
+
+```ts
+        "Every narrator voice this installation can use, with the language each reads: local engines (Kokoro, Pocket TTS, loudkit once downloaded, the Bulgarian narrators — BgTTS-38M, Piper, MMS — the Serbian StyleTTS2 narrators once downloaded, installed macOS voices) " +
+        "and whether its recordings carry word timing (wordTiming: true — words light up as read, and two-language reading links words; false means sentence level: Kokoro's Mandarin voices, Pocket, MMS and macOS voices; Kokoro's other languages, Piper, BgTTS, loudkit and the Serbian StyleTTS2 narrators time words). " +
+```
+
+- [ ] **Step 6: Run the dispatch test**
+
+```bash
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/tts-sr-dispatch.test.ts
+```
+
+Expected: all three cases pass.
+
+- [ ] **Step 7: Extend the other server tests**
+
+In `packages/server/src/lib/tts.test.ts`:
+
+inside `describe("parseTtsVoice")`, after the BgTTS/Piper case:
+
+```ts
+  it("parses the nine Serbian StyleTTS2 narrators and refuses others under the prefix", () => {
+    for (const voice of ["dragana", "fisherman", "businessman", "student", "vendor", "librarian", "girl", "instructor", "presenter"]) {
+      expect(parseTtsVoice(`sr-styletts2:${voice}`)).toEqual({ engine: "sr-styletts2", voice, raw: `sr-styletts2:${voice}` });
+    }
+    expect(() => parseTtsVoice("sr-styletts2:")).toThrow(/unsupported voice/i);
+    expect(() => parseTtsVoice("sr-styletts2:someone-else")).toThrow(/unsupported voice/i);
+  });
+```
+
+inside `describe("getPreviewTextForVoice")`, after the Serbian/Croatian sentence case:
+
+```ts
+  it("previews a Serbian narrator in Serbian without being asked for a language", async () => {
+    expect(await getPreviewTextForVoice("sr-styletts2:dragana")).toMatch(/тихом пролећном јутру/);
+  });
+```
+
+inside `describe("voiceSupportsSpeed")`, after the MMS case:
+
+```ts
+  it("disables speed control for the Serbian StyleTTS2 narrators, which have no speed parameter", () => {
+    expect(voiceSupportsSpeed("sr-styletts2:dragana")).toBe(false);
+  });
+```
+
+In `packages/server/src/lib/voice-catalog.test.ts`, extend the import to
+`{ clampSpeed, elevenlabsVoiceToEntry, languageOfStaticVoice, speedRangeFor, voiceCoversLanguage, voiceHasWordTiming, voiceIsForeignIn }` and add to `describe("voiceHasWordTiming")`:
+
+```ts
+    expect(voiceHasWordTiming("sr-styletts2:dragana", "sr")).toBe(true);
+```
+
+and a new describe at the end:
+
+```ts
+describe("the Serbian StyleTTS2 narrators", () => {
+  it("are filed under Serbian and answer for their prefix", () => {
+    expect(languageOfStaticVoice("sr-styletts2:dragana")).toBe("sr");
+    expect(speedRangeFor("sr-styletts2:dragana")).toEqual({ min: 0.5, max: 2 });
+  });
+});
+```
+
+In `packages/server/src/lib/paths.test.ts`, add `"synthesize_sr_tts.py",` to the `SPAWNED` array
+(after `"synthesize_mms_tts.py",`) — the test that every spawned script exists and resolves.
+
+In `packages/server/src/lib/document-narration.test.ts`, inside the `voiceLabel` case, after the
+Piper line (`expect(voiceLabel("bg-piper:dimitar")).toBe("Dimitar (Piper)");`, line 21):
+
+```ts
+    expect(voiceLabel("sr-styletts2:dragana")).toBe("Dragana");
+```
+
+In `packages/server/src/mcp-routes.test.ts`, inside `it("lists voices across static and live
+engines and filters by language")`, before its final `expect(all.find(…))` line:
+
+```ts
+    const serbian = parse(await client.callTool({ name: "list_voices", arguments: { language: "sr" } }));
+    const srIds = serbian.map((v: { id: string }) => v.id);
+    expect(srIds).toContain("sr-styletts2:dragana");
+    expect(serbian.find((v: { id: string }) => v.id === "sr-styletts2:dragana"))
+      .toMatchObject({ language: "sr", wordTiming: true, supportsSpeed: false, engine: "narrators", native: true });
+```
+
+- [ ] **Step 8: Run the extended tests**
+
+```bash
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/tts.test.ts src/lib/tts-sr-dispatch.test.ts src/lib/voice-catalog.test.ts src/lib/paths.test.ts src/lib/document-narration.test.ts src/mcp-routes.test.ts
+```
+
+Expected: all pass. If `mcp-routes.test.ts`'s `bundles[0]` assertion ever fails, the cause is
+elsewhere — that file mocks `listModelBundles`, so its assertion sees only the extraction bundle.
+
+- [ ] **Step 9: Full server suite and repo checks**
+
+```bash
+DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm --filter @libratory/server test
+pnpm lint
+pnpm typecheck
+```
+
+Expected: server tests all passing except the file that skips without its private fixture
+(`ocr-llm-bg-scan.test.ts`); lint `0 errors`; typecheck exit 0.
+
+---
+
+### Task 8: Web wiring
+
+The picker groups by provider finer than `engine`, so the Serbian narrators get their own group
+label; the provider order puts them after the Bulgarian ones; the Serbian pane shows the bundle
+notice beside the Bulgarian one.
+
+**Files:**
+- Modify: `packages/web/src/lib/voices.ts`
+- Modify: `packages/web/src/components/voice-picker/VoiceLibraryModal.tsx`
+- Test: `packages/web/src/lib/voices.test.ts` (extend)
+
+**Interfaces:**
+- Consumes: `voice-catalog.ts`'s `serbianVoices` (Task 7).
+- Produces: nothing beyond the UI.
+
+- [ ] **Step 1: Write the failing test**
+
+In `packages/web/src/lib/voices.test.ts`, extend the import to
+`{ getVoiceLabel, languageCodeFromName, languageLabel, providerOfVoice, PROVIDER_ORDER, staticVoices, voiceMissingEngine, type Voice }` and add at the end of the file:
+
+```ts
+describe("the Serbian narrators", () => {
+  it("are their own provider, right after the Bulgarian ones", () => {
+    expect(providerOfVoice("sr-styletts2:dragana")).toBe("Serbian narrators");
+    expect(PROVIDER_ORDER.indexOf("Serbian narrators")).toBe(PROVIDER_ORDER.indexOf("Bulgarian narrators") + 1);
+  });
+
+  it("list the nine voices under Serbian, without gender and without speed", () => {
+    const serbian = staticVoices.filter((v) => v.id.startsWith("sr-styletts2:"));
+    expect(serbian.map((v) => v.id)).toEqual([
+      "sr-styletts2:dragana", "sr-styletts2:fisherman", "sr-styletts2:businessman", "sr-styletts2:student",
+      "sr-styletts2:vendor", "sr-styletts2:librarian", "sr-styletts2:girl", "sr-styletts2:instructor", "sr-styletts2:presenter",
+    ]);
+    for (const voice of serbian) {
+      expect(voice.language).toBe("sr");
+      expect(voice.gender).toBeNull();
+      expect(voice.supportsSpeed).toBe(false);
+    }
+    expect(getVoiceLabel("sr-styletts2:dragana")).toBe("Dragana");
+  });
+});
+```
+
+- [ ] **Step 2: Run it and watch it fail**
+
+```bash
+pnpm --filter @libratory/web exec vitest run src/lib/voices.test.ts
+```
+
+Expected: the first case fails (`providerOfVoice` answers "Kokoro" for the id) and the second
+finds no voices. TypeScript errors in the test file do not stop vitest from running it.
+
+- [ ] **Step 3: Wire `voices.ts`**
+
+Change 1 — `providerOfVoice` gains its line after the `bg-` check:
+
+```ts
+export function providerOfVoice(voice: Pick<Voice, "id">): string {
+  if (voice.id.startsWith("bg-")) return "Bulgarian narrators";
+  if (voice.id.startsWith("sr-styletts2:")) return "Serbian narrators";
+  if (voice.id.startsWith("pocket:")) return "Pocket TTS";
+  if (voice.id.startsWith("loudkit:")) return "loudkit";
+  if (voice.id.startsWith("say:")) return "macOS system";
+  if (voice.id.startsWith("cartesia:")) return "Cartesia";
+  if (voice.id.startsWith("elevenlabs:")) return "ElevenLabs";
+  return "Kokoro";
+}
+```
+
+Change 2 — the order:
+
+```ts
+export const PROVIDER_ORDER = ["Kokoro", "Pocket TTS", "loudkit", "Bulgarian narrators", "Serbian narrators", "macOS system", "Cartesia", "ElevenLabs"];
+```
+
+Change 3 — the picker's group label and its comment:
+
+```ts
+// Kokoro encodes language in the voice prefix; the narrator models read Bulgarian and Serbian.
+const voiceGroups: VoiceGroup[] = [
+  ...kokoroVoiceGroups,
+  { label: "Narrators", voices: narratorVoices },
+  { label: "loudkit", voices: loudkitVoices },
+];
+```
+
+- [ ] **Step 4: Wire `VoiceLibraryModal.tsx`**
+
+Immediately after the Bulgarian notice block (the `{language === "bg" && ( … )}` block at what is
+lines 432–435 today), add:
+
+```tsx
+                  {language === "sr" && (
+                    <div className="mx-1 mb-3 space-y-2">
+                      <ModelBundleNotice id="serbian" verb="Narrating in Serbian" />
+                    </div>
+                  )}
+```
+
+The `id="serbian"` matches the bundle id from Task 5; the verb matches the Bulgarian notice's
+register.
+
+- [ ] **Step 5: Run the test again**
+
+```bash
+pnpm --filter @libratory/web exec vitest run src/lib/voices.test.ts
+```
+
+Expected: all cases pass.
+
+- [ ] **Step 6: Web suite and repo checks**
+
+```bash
+pnpm --filter @libratory/web test
+pnpm lint
+pnpm typecheck
+```
+
+Expected: web tests all passing; lint `0 errors`; typecheck exit 0.
+
+---
+
+### Task 9: The placement measurement
+
+The spec's test requirement: over the audition's Serbian passages and the two public-domain
+Wikisource prose pieces (already fetched as `sr-stradija.txt` and `sr-vodja.txt`), the share of
+words placed is reported, the way Piper's "120 of 120 real Bulgarian chunks placed" was. The
+measurement is a development script, never imported by product code; the numbers land in the
+vendored README.
+
+**Files:**
+- Create: `scripts/sr_styletts2/measure_placement.py`
+- Modify: `scripts/sr_styletts2/README.md` (the measurement table appended)
+- Test: none new — the deliverable is the recorded measurement; the script's smoke run is its check
+
+**Interfaces:**
+- Consumes: the vendored package, `scripts/phoneme_words.py` internals (a development script may
+  import the private helpers it diagnoses with), `scripts/models.py`'s `SR_REPO`/`SR_REVISION`.
+- Produces: nothing consumed elsewhere.
+
+- [ ] **Step 1: Write the measurement script**
+
+Create `scripts/sr_styletts2/measure_placement.py` with exactly:
+
+```python
+#!/usr/bin/env python3
+"""Development measurement: how many words the Serbian narrator places a time on.
+
+    measure_placement.py --passages DIR [--voice dragana] [--device auto] [--weights DIR]
+
+Development only — never imported by product code. Chunks each passage the way the server chunks
+Serbian text (180/40 over sentences on blank-line paragraphs — a Python stand-in for
+lib/tts-chunks.ts), speaks every chunk exactly as scripts/synthesize_sr_tts.py does
+(speakable -> render -> timed_pieces -> chunk_words), and answers one JSON line per passage:
+chunks, chunks whose word timings survived the reliability thresholds, the share of words a time
+was placed on — diagnosed below the thresholds chunk_words itself applies — and matchedShare, the
+share of written tokens an equal opcode really matched, which a replace block's evenly-shared
+stretches cannot fake. Wikisource page furniture ({{templates}}, [[links]], <poem>, '''bold''',
+categories) is stripped first; on plain prose the stripping is a no-op.
+"""
+
+import argparse
+import difflib
+import json
+import re
+import sys
+from pathlib import Path
+
+import torch
+
+# Two parents from this file is scripts/, where phoneme_words.py, models.py and the sr_styletts2
+# package all live.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from phoneme_words import _HAS_LETTER, _IS_WORD, _key, chunk_words, spoken_word_spans, written_word_spans  # noqa: E402
+from sr_styletts2.prepare_serbian_tts_g2p import latinize  # noqa: E402
+from sr_styletts2.serbian_tts import SerbianTTS  # noqa: E402
+from sr_styletts2.text_guard import speakable  # noqa: E402
+from sr_styletts2.timings import key_text, timed_pieces, to_ipa  # noqa: E402
+from models import SR_REPO, SR_REVISION  # noqa: E402
+
+_WIKI_TEMPLATES = re.compile(r"\{\{[^{}]*\}\}")
+_WIKI_LINK = re.compile(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]")
+_WIKI_CATEGORY = re.compile(r"\[\[Категорија:[^\]]*\]\]")
+_WIKI_COMMENT = re.compile(r"<!--.*?-->", re.S)
+_WIKI_REF = re.compile(r"<ref[^>]*>.*?</ref>", re.S | re.I)
+_WIKI_REF_SELF = re.compile(r"<ref[^>]*/>", re.I)
+_WIKI_TAG = re.compile(r"</?(?:center|poem|small|big|div|span|blockquote|gallery|score)\b[^>]*>", re.I)
+_WIKI_EMPHASIS = re.compile(r"'{2,}")
+_WIKI_HEADING = re.compile(r"^=+\s*.*?\s*=+\s*$", re.M)
+_SENTENCE = re.compile(r"[^.!?]+(?:[.!?]+|$)")
+
+
+def strip_wiki(text):
+    while "{{" in text:
+        stripped = _WIKI_TEMPLATES.sub("", text)
+        if stripped == text:
+            break
+        text = stripped
+    text = _WIKI_COMMENT.sub("", text)
+    text = _WIKI_REF.sub("", text)
+    text = _WIKI_REF_SELF.sub("", text)
+    text = _WIKI_TAG.sub("", text)
+    text = _WIKI_CATEGORY.sub("", text)
+    text = _WIKI_LINK.sub(r"\1", text)
+    text = _WIKI_EMPHASIS.sub("", text)
+    text = _WIKI_HEADING.sub("", text)
+    return text
+
+
+def chunk_like_the_server(text, max_chars=180, min_chars=40):
+    """A Python stand-in for lib/tts-chunks.ts with the Serbian limits: chunks never cross a blank
+    line; a unit shorter than min_chars joins its neighbour while the two fit in max_chars."""
+    chunks = []
+    for paragraph in re.split(r"\n\s*\n", text):
+        paragraph = re.sub(r"\s+", " ", paragraph).strip()
+        if not re.search(r"[^\W_]", paragraph):  # letters or digits, as the server's /[\p{L}\p{N}]/u
+            continue
+        units = []
+        for sentence in _SENTENCE.findall(paragraph):
+            sentence = sentence.strip()
+            if len(sentence) <= max_chars:
+                if sentence:
+                    units.append(sentence)
+            else:
+                current = ""
+                for word in sentence.split():
+                    candidate = f"{current} {word}" if current else word
+                    if len(candidate) <= max_chars:
+                        current = candidate
+                    else:
+                        if current:
+                            units.append(current)
+                        current = word
+                if current:
+                    units.append(current)
+        merged = []
+        for unit in units:
+            prev = merged[-1] if merged else None
+            if prev is not None and (len(prev) < min_chars or len(unit) < min_chars) and len(prev) + 1 + len(unit) <= max_chars:
+                merged[-1] = f"{prev} {unit}"
+            else:
+                merged.append(unit)
+        chunks.extend(merged)
+    return chunks
+
+
+def select_device() -> torch.device:
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def weight_dir():
+    from huggingface_hub import hf_hub_download
+
+    model_path = Path(hf_hub_download(SR_REPO, "model.safetensors", revision=SR_REVISION, local_files_only=True))
+    return model_path.parent
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--passages", required=True, type=Path)
+    parser.add_argument("--voice", default="dragana")
+    parser.add_argument("--device", default="auto")
+    parser.add_argument("--weights", default=None, help="Weights dir; default is the hub cache at the pinned revision")
+    args = parser.parse_args()
+
+    device = torch.device(args.device) if args.device != "auto" else select_device()
+    if device.type == "cpu":
+        torch.set_num_threads(min(4, torch.get_num_threads()))
+    weights = Path(args.weights) if args.weights else weight_dir()
+    tts = SerbianTTS(model_dir=Path(__file__).resolve().parent, device=device, weights_dir=weights)
+
+    def phonemize_word(token):
+        try:
+            return to_ipa(tts.g2p.phonemize_transcript(token, {}))
+        except Exception:
+            return ""
+
+    for passage in sorted(args.passages.glob("*.txt")):
+        text = strip_wiki(passage.read_text(encoding="utf-8"))
+        chunks = chunk_like_the_server(text)
+        total_words = placed_words = matched_words = with_timings = 0
+        failures = []
+        for index, chunk in enumerate(chunks, start=1):
+            try:
+                torch.manual_seed(0)
+                pieces, spoken, _rewritten = speakable(chunk, lambda value: (tts.phonemize(value), tts.g2p.spoken_text(value)))
+                signal, records = tts.render(pieces, args.voice, with_timing=True)
+                timed = timed_pieces(records)
+                written = key_text(chunk.split(), latinize)
+                written_tokens = written.split()
+                spoken_tokens = spoken.split()
+                word_phonemes = [phonemize_word(t) if _HAS_LETTER.search(t) else None for t in spoken_tokens]
+                spoken_spans, matched = spoken_word_spans(word_phonemes, timed)
+                spans = written_word_spans(written_tokens, spoken_tokens, spoken_spans)
+                lettered = [i for i, t in enumerate(written_tokens) if _IS_WORD.search(t)]
+                placed = sum(spans[i] is not None for i in lettered)
+                total_words += len(lettered)
+                placed_words += placed
+                # "Placed" counts the evenly-shared stretches a replace block hands out, which
+                # time nothing. The share of written tokens an equal opcode really matched is the
+                # number that cannot be faked by a key that matched nothing. Only lettered tokens
+                # count towards it: a punctuation-only token has an empty key, matches any other
+                # empty key, and would inflate the share past the placed one.
+                matcher = difflib.SequenceMatcher(
+                    None, [_key(t) for t in written_tokens], [_key(t) for t in spoken_tokens], autojunk=False)
+                lettered_set = set(lettered)
+                matched_words += sum(
+                    1 for tag, i1, i2, _j1, _j2 in matcher.get_opcodes() if tag == "equal"
+                    for i in range(i1, i2) if i in lettered_set)
+                if chunk_words(written, spoken, phonemize_word, timed, tts.sample_rate):
+                    with_timings += 1
+                elif lettered:
+                    failures.append({"chunk": index, "matched": round(matched, 3), "placed": f"{placed}/{len(lettered)}"})
+            except Exception as exc:
+                failures.append({"chunk": index, "error": f"{type(exc).__name__}: {exc}"})
+        share = placed_words / total_words if total_words else 0.0
+        matched_share = matched_words / total_words if total_words else 0.0
+        print(json.dumps({
+            "passage": passage.name,
+            "chunks": len(chunks),
+            "withTimings": with_timings,
+            "words": total_words,
+            "placed": placed_words,
+            "share": round(share, 3),
+            "matchedShare": round(matched_share, 3),
+            "failures": failures,
+        }), flush=True)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+- [ ] **Step 2: Smoke-run it on one short passage**
+
+```bash
+mkdir -p /tmp/sr-smoke
+cp data/auditions/sr-hr-2026-12-24/passages/stress-sr-cyrl.txt /tmp/sr-smoke/
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/sr_styletts2/measure_placement.py --passages /tmp/sr-smoke --device mps
+```
+
+Expected: one JSON line with a non-zero `share` (the stress passage has ~2-3 chunks). If
+`failures` carries entries, read them — they are the diagnostic the script exists for.
+
+- [ ] **Step 3: Run the full measurement**
+
+```bash
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/sr_styletts2/measure_placement.py \
+  --passages data/auditions/sr-hr-2026-12-24/passages --device mps \
+  | tee /tmp/sr-placement.jsonl
+```
+
+Expected: eight JSON lines (the passages dir holds `sr-cyrl`, `sr-latn`, `stress-sr-cyrl`,
+`stress-sr-latn`, `stress-hr-latn`, `hr-latn`, `sr-vodja`, `sr-stradija`); several minutes of
+rendering (~85 KB of text across the two long passages, at roughly the warm 20× realtime Task 6
+measured on MPS — slower on the CPU, which is unmeasured). Keep the real numbers; do not estimate
+or round beyond what the script printed. The `hr` rows are informational — Croatian text through
+the Serbian voice, recorded for the record, not a pass/fail.
+
+- [ ] **Step 4: Record the numbers in the vendored README**
+
+Append to `scripts/sr_styletts2/README.md`, filling each row from the JSON lines (device and
+versions named from what actually ran — Task 6's first-run step printed them; the `--device` flag
+answered, so state it honestly):
+
+```markdown
+
+## Placement measurement (2026-12-24, <device actually used>; main .venv: torch 2.13.0,
+transformers 4.57.6, numpy 1.26.4 — the versions Task 6's first-run step printed)
+
+Over the audition passages — the two Wikisource pieces stripped of their page furniture by
+`measure_placement.py`, every chunk spoken the way `synthesize_sr_tts.py` speaks it:
+
+| Passage | Chunks | Chunks with word timings | Words placed | Share | Matched share |
+| --- | --- | --- | --- | --- | --- |
+| sr-cyrl | … | … | … | … | … |
+| sr-latn | … | … | … | … | … |
+| stress-sr-cyrl | … | … | … | … | … |
+| stress-sr-latn | … | … | … | … | … |
+| stress-hr-latn | … | … | … | … | … |
+| hr-latn | … | … | … | … | … |
+| sr-vodja | … | … | … | … | … |
+| sr-stradija | … | … | … | … | … |
+
+The `hr` rows are Croatian text through the Serbian voice — recorded for the record, not a
+pass/fail. Matched share is the part of the placed share that came from real word-to-word matches;
+the difference is the evenly-shared stretches a replace block hands out. A chunk whose timings
+fell below the shared thresholds is listed with its matched and placed shares in the script's
+output; whatever those numbers say is what gets written here.
+```
+
+- [ ] **Step 5: Repo checks**
+
+```bash
+pnpm lint
+pnpm typecheck
+```
+
+Expected: lint `0 errors`; typecheck exit 0.
+
+---
+
+### Task 10: Docs
+
+Four documents name the new narrator: the README's narrator tables and prose, the licensing page,
+the MCP tool list, and AGENTS.md's tool table and pipeline prose. This task also carries the
+README changes for Croatian with Lana through the macOS `say` engine — the languages plan
+(`docs/serbian-croatian-languages-plan.md`) has no docs task, so they are planned here once and
+nobody repeats them. AGENTS.md needs nothing for Lana: its row for macOS `say` already covers every
+installed system voice.
+
+**Files:**
+- Modify: `README.md` (seven places, listed below)
+- Modify: `docs/tts-licensing.md`
+- Modify: `docs/mcp.md`
+- Modify: `AGENTS.md`
+- Test: none — docs only; the suites stay green
+
+- [ ] **Step 1: README — the Languages table (around lines 223–234)**
+
+Add two rows after the Bulgarian row:
+
+```markdown
+| Serbian | 9 | StyleTTS2-76M (downloadable from the picker; Cyrillic and Latin, every word timed) |
+| Croatian | system | macOS `Lana` |
+```
+
+- [ ] **Step 2: README — the narrator engine table (around lines 245–252)**
+
+Add a row after the `| Piper, BgTTS-38M | CPU | Bulgarian |` row:
+
+```markdown
+| StyleTTS2-76M | Metal on a Mac, CUDA or CPU on Linux, ~7–20x realtime on Metal in the main environment (measured, warm-up included on the slow end; the CPU is supported but unmeasured) | Serbian — nine narrators, every word timed (a 305 MB download from the picker) |
+```
+
+- [ ] **Step 3: README — the engines prose (around line 304)**
+
+The sentence reading `**Local, GPU-accelerated via MPS/Metal:** [Kokoro](…) (English, French, …),
+and Meta MMS Bulgarian. **Local, CPU:** BgTTS-38M V2 and Piper for Bulgarian, Pocket TTS.`
+becomes:
+
+```markdown
+**Local, GPU-accelerated via MPS/Metal:** [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (English, French, Spanish, Italian, Brazilian Portuguese, Hindi, Mandarin), Meta MMS Bulgarian, and the Serbian StyleTTS2-76M narrators. **Local, CPU:** BgTTS-38M V2 and Piper for Bulgarian, Pocket TTS.
+```
+
+- [ ] **Step 4: README — the sync-map prose (around line 310)**
+
+In the parenthetical listing where each engine's word timings come from, insert the Serbian
+narrators after loudkit:
+
+```markdown
+… — BgTTS from its own cross-attention, loudkit from its generator's self-attention, the Serbian StyleTTS2 narrators from their per-phoneme durations aligned to the words, Cartesia from `add_timestamps`, ElevenLabs from its character alignment …
+```
+
+- [ ] **Step 5: README — the narrator list prose (around line 355)**
+
+After the sentence `**The Bulgarian-capable narrators are BgTTS-38M V2 (three voices), Piper
+`Dimitar`, `MMS Bulgarian (Meta)`, the macOS `Daria` system voice, and the Bulgarian voices from
+Cartesia and ElevenLabs.** …`, add:
+
+```markdown
+The Serbian narrators are the nine preset voices of StyleTTS2-76M (`sr-styletts2:dragana` first) — fixed speed, like MMS and BgTTS — and Croatian reads with the macOS `Lana` voice.
+```
+
+- [ ] **Step 6: README — the bundle list in "Models: what downloads when" (around line 349)**
+
+The bullet that lists what arrives at the doorway of the feature that needs it — "…with a size and
+a button: **Marker/Surya 5.1 GB** (full extraction), **BGE-M3 4.3 GB** (library search and chat),
+**Bulgarian narrators 1.2 GB**." — gains the new bundle:
+
+```markdown
+…with a size and a button: **Marker/Surya 5.1 GB** (full extraction), **BGE-M3 4.3 GB** (library search and chat), **Bulgarian narrators 1.2 GB**, **Serbian narrators 305 MB**.
+```
+
+- [ ] **Step 7: README — the voice licensing prose (around line 358)**
+
+After the `**Voice licensing.**` paragraph's first sentences, add:
+
+```markdown
+The Serbian StyleTTS2-76M model is Apache-2.0 for weights and release code, MIT for the StyleTTS2-derived code, CC-BY-4.0 for the training data; its nine voices ship with the model, and the vendored code with its licences travels in `scripts/sr_styletts2/`.
+```
+
+- [ ] **Step 8: `docs/tts-licensing.md`**
+
+Insert a new section between the loudkit section and "Other engines — NOT verified":
+
+```markdown
+## StyleTTS2-76M Serbian (`sr-styletts2:`) — shipped 2026-12-24, read from the release
+
+- **Weights, voice presets and release code**: Apache-2.0 (© 2026 Viktor Skliznev,
+  `adlinga/styletts2-76m-serbian`, pinned revision `5b451e8a938f94b4c38b6158fc72be74c67a0a09`).
+  The StyleTTS2-derived inference code is MIT (`LICENSE-StyleTTS2`); the training data is
+  CC-BY-4.0. `NOTICE` travels with the vendored code in `scripts/sr_styletts2/`. The weights are
+  never redistributed — they download at the pinned revision, from the picker's Serbian pane. The
+  release code is vendored under Apache-2.0 with its `LICENSE` and `NOTICE`, and every local
+  change is listed in the README beside it.
+- **Voices**: the nine preset voices ship with the model at no extra terms (Dragana, Fisherman,
+  Businessman, Student, Vendor, Librarian, Girl, Instructor, Presenter). No voice cloning is
+  wired in. Phonemisation runs through espeak-ng, loaded into the narrator's Python process
+  through `espeakng-loader` (GPL-3.0 code and data), as Kokoro's English phonemiser and Piper load
+  it — the narrator script is a subprocess of the server, so espeak never links into the app's
+  own code.
+- **Output**: no restriction on generated audio beyond the licences above.
+```
+
+- [ ] **Step 9: `docs/mcp.md`**
+
+In the `list_voices` row (line 69), the middle of the sentence becomes:
+
+```markdown
+| `list_voices` | Every usable narrator voice with its language: Kokoro, Pocket TTS, the Bulgarian narrators (BgTTS-38M and Piper when their envs are built, MMS), the nine Serbian StyleTTS2 narrators (once their bundle is downloaded), installed macOS voices, and Cartesia/ElevenLabs when a key is set. Filter by `language` or `engine`. |
+```
+
+- [ ] **Step 10: `AGENTS.md`**
+
+Change 1 — a row in the Key External Tools table, after the loudkit row:
+
+```markdown
+| **StyleTTS2-76M Serbian** (`adlinga/styletts2-76m-serbian` at a pinned revision; Apache-2.0 weights and release code, MIT for the StyleTTS2-derived code, CC-BY-4.0 training data; runs in the main `.venv` — no env of its own) | Nine Serbian narrators (`sr-styletts2:dragana` first), 24 kHz, ~7–20x realtime on Metal in the main environment (measured, warm-up included on the slow end; the CPU is supported but unmeasured), no speed parameter; 180-character chunks (`SR_CHUNKS`) because the 254-phoneme context fills before 240 characters of Cyrillic transliterate. **Word timings** from its per-phoneme durations (600 samples per frame): each word phonemised alone, decoded from the model's private-use codes (`scripts/sr_styletts2/timings.py`), aligned to the chunk's phonemes by `scripts/phoneme_words.py` — on a transliterated copy of the chunk, so Cyrillic text places too. A protective layer (`scripts/sr_styletts2/text_guard.py`) rewrites what the phonemiser refuses and fails the chapter naming the sentence it still cannot speak | `scripts/synthesize_sr_tts.py`, called by `lib/tts.ts`; vendored model code in `scripts/sr_styletts2/` |
+```
+
+Change 2 — the synthesize worker paragraph: the sentence "The Kokoro, MMS, BgTTS, Piper and
+Pocket scripts stream their WAV into `<output>.partial` …" becomes "The Kokoro, MMS, BgTTS,
+Piper, Pocket and Serbian StyleTTS2 scripts stream their WAV into `<output>.partial` …", and the
+sentence's later clause "the two on MPS (Kokoro, MMS) call `torch.mps.empty_cache()` after each
+chunk" becomes "the three on MPS (Kokoro, MMS, Serbian StyleTTS2) call `torch.mps.empty_cache()`
+after each chunk" — the narrator calls it too.
+
+Change 3 — the `lib/` structure listing's `tts.ts` line gains the engine in its dispatch list:
+
+```markdown
+    tts.ts              Voice registry + synthesis dispatch (kokoro / mms / bgtts / piper / sr-styletts2 / say / pocket / loudkit / cloud)
+```
+
+Change 4 — the voice-id note (the bullet beginning "**Voice ids are engine-prefixed lowercase
+slugs** — `say:samantha`, not `say:Samantha`. …") gains one sentence at its end:
+
+```markdown
+The Serbian narrators are `sr-styletts2:<preset>` — the nine preset names the model ships, `dragana` first.
+```
+
+- [ ] **Step 11: Repo checks**
+
+```bash
+pnpm lint
+pnpm typecheck
+DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm --filter @libratory/server test
+pnpm --filter @libratory/web test
+```
+
+Expected: lint `0 errors`; typecheck exit 0; both suites green except the fixture-skipping file.
+
+---
+
+## Final verification (controller, after Task 10)
+
+```bash
+pnpm lint
+pnpm typecheck
+DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm --filter @libratory/server test
+pnpm --filter @libratory/web test
+```
+
+Then, on the fork's own stack (ports 3133/3134, started by the controller — never by a task):
+
+1. The picker's Serbian pane shows the nine voices grouped under "Serbian narrators" with the
+   download notice; pressing Download fetches ~305 MB and the notice disappears.
+2. A Serbian chapter narrated with `sr-styletts2:dragana` produces an M4A and a `ch000.sync.json`
+   whose v2 words carry the chapter's own Cyrillic text with word timings.
+3. A chunk that needed rewriting (a passage with an emoji or `°C`) leaves the rewrite in the
+   book's log through the `notice` event.
+4. A chapter with a genuinely unspeakable sentence fails, and its error names the sentence.
+
+## Open questions
+
+None. Every decision the spec left open is resolved in `tasks/serbian-croatian-narrator.md`
+("Resolved while planning") or in the brief; the two readings this plan had to settle are recorded
+in the plan report as decisions, not open questions: the `±1` tolerance in `timed_pieces` is a
+validation gate (deviation from 600 samples per frame beyond one sample yields no timings), and
+the per-chunk seed is `SEED + index` with the loop's 1-based index.
