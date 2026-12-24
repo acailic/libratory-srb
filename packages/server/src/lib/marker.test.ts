@@ -97,6 +97,35 @@ describe("pickNumberedChapterIndices", () => {
     expect(pickNumberedChapterIndices(sections)).toEqual([0, 1, 2]);
   });
 
+  it("recognises Serbian and Croatian numbered headings", () => {
+    const serbian = [
+      heading("Поглавље 1 Почетак", 5),
+      heading("Поглавље 2 Средина", 15),
+      heading("Поглавље 3 Крај", 25),
+    ];
+    expect(pickNumberedChapterIndices(serbian)).toEqual([0, 1, 2]);
+
+    const croatian = [
+      heading("Glava I Početak", 5),
+      heading("Glava II Sredina", 15),
+      heading("Glava III Kraj", 25),
+    ];
+    expect(pickNumberedChapterIndices(croatian)).toEqual([0, 1, 2]);
+  });
+
+  it("keeps the chapter run when Croatian parts interleave, in either script's word", () => {
+    const blocks = [
+      heading("Dio 1 Temelji", 5),
+      heading("Poglavlje 1 Jedan", 6),
+      heading("Poglavlje 2 Dva", 16),
+      heading("Део 2 Даље", 26),
+      heading("Poglavlje 3 Tri", 27),
+      heading("Poglavlje 4 Četiri", 37),
+    ];
+
+    expect(pickNumberedChapterIndices(blocks)).toEqual([1, 2, 4, 5]);
+  });
+
   it("keeps the chapter run when part headings interleave", () => {
     const blocks = [
       heading("Part 1 Foundations", 5),
@@ -108,6 +137,13 @@ describe("pickNumberedChapterIndices", () => {
     ];
 
     expect(pickNumberedChapterIndices(blocks)).toEqual([1, 2, 4, 5]);
+  });
+
+  it("recognises a numbered run of parts in each spelling, for a book that has only parts", () => {
+    for (const word of ["Део", "Deo", "Dio"]) {
+      const blocks = [1, 2, 3].map((n) => heading(`${word} ${n}`, n * 10));
+      expect(pickNumberedChapterIndices(blocks), word).toEqual([0, 1, 2]);
+    }
   });
 
   it("drops out-of-order numbers instead of failing", () => {
