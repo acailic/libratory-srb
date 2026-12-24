@@ -83,6 +83,8 @@ const ADDED_PREVIEW_TEXT_BY_LANGUAGE: Record<string, string> = {
   nl: "Een wonderbare rust heeft bezit genomen van mijn hele ziel, zoals deze zoete lentemorgens die ik met heel mijn hart geniet.",
   sv: "En underbar sinnesro har tagit hela min själ i besittning, liksom dessa ljuva vårmorgnar som jag njuter av av hela mitt hjärta.",
   da: "En vidunderlig ro har taget hele min sjæl i besiddelse, ligesom disse søde forårsmorgener, som jeg nyder af hele mit hjerte.",
+  sr: "У тихом пролећном јутру свет је изгледао мек и јасан, а глас приповедача је требало да носи мир, ритам и поуздање кроз сваку страницу.",
+  hr: "U tihom proljetnom jutru svijet je izgledao mek i jasan, a glas pripovjedača trebalo je nositi mir, ritam i pouzdanje kroz svaku stranicu.",
 };
 
 // Kokoro encodes the language in the voice prefix: a/b English, e Spanish, f French, h Hindi,

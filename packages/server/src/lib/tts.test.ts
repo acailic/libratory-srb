@@ -146,6 +146,11 @@ describe("getPreviewTextForVoice", () => {
     expect(await getPreviewTextForVoice("pocket:alba")).toMatch(/quick brown fox/i);
   });
 
+  it("gives Serbian and Croatian their own sentence when one is asked for", async () => {
+    expect(await getPreviewTextForVoice("kokoro:af_heart", "sr")).toMatch(/тихом пролећном јутру/);
+    expect(await getPreviewTextForVoice("kokoro:af_heart", "hr")).toMatch(/tihom proljetnom jutru/i);
+  });
+
   it("matches Cartesia preview text to the voice language", async () => {
     expect(await getPreviewTextForVoice("cartesia:bg-voice-uuid")).toMatch(/пролетна|утрин/i);
     expect(await getPreviewTextForVoice("cartesia:unknown-voice")).toMatch(/quick brown fox/i);
@@ -190,6 +195,11 @@ describe("previewLanguageFor", () => {
     expect(previewLanguageFor("elevenlabs:JBFqnCBsd6RMkjVDRZzb", "xx")).toBeNull();
     expect(previewLanguageFor("kokoro:af_heart", "bg")).toBeNull();
     expect(previewFileBase("elevenlabs:abc", "bg")).not.toBe(previewFileBase("elevenlabs:abc"));
+  });
+
+  it("keeps the sentences added later out of the cache key, so no cached preview is thrown away", () => {
+    expect(previewLanguageFor("elevenlabs:JBFqnCBsd6RMkjVDRZzb", "sr")).toBeNull();
+    expect(previewLanguageFor("elevenlabs:JBFqnCBsd6RMkjVDRZzb", "hr")).toBeNull();
   });
 
   it("says one Bulgarian sentence for a foreign ElevenLabs preview", async () => {
