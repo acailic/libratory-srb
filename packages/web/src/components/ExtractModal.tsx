@@ -193,13 +193,9 @@ export function ExtractModal({
             />
             {ocrEngine === "llm" && <ExtractionPresetEditor value={draft} onChange={setDraft} disabled={isProcessing} />}
             {saveSettings.error && <p className="text-sm text-(--danger-text)">{saveSettings.error.message}</p>}
-            {usingTesseract && packs.length > 0 && (
-              <div className="space-y-2">
-                {packs.map((p) => (
-                  <OcrLanguagePackRow key={p.code} code={p.code} />
-                ))}
-              </div>
-            )}
+            {usingTesseract && packs.map((p) => (
+              <OcrLanguagePackRow key={p.code} code={p.code} />
+            ))}
           </div>
         )}
 
