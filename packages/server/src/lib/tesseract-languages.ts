@@ -76,8 +76,10 @@ export function scriptsOfLanguage(language: string): { script: string; pack: str
 }
 
 // Whether a script is one the language reads in. The script sampler takes it for a language whose
-// pack follows the page's script, so a page printed in another script — an abstract in English,
-// say — does not end the search before a page of the book's own script is asked.
+// pack follows the page's script: every candidate page is asked, and the script most of them read
+// in decides. A page printed in a script the language has no pack for — Chinese or Greek, say —
+// counts for nothing, and a page in the language's other script is outvoted rather than allowed to
+// end the search. (Latin is not "another script" for Serbian: the language is written in both.)
 export function readsScript(language: string): (script: string) => boolean {
   return (script) => scriptsOfLanguage(language).some((entry) => entry.script === script);
 }

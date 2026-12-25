@@ -213,7 +213,13 @@ export function scriptSamplePages(pages: number): number[] {
   return list;
 }
 
-export type SampledScript = { script: string | null; page: number | null; pagesTried: number[] };
+export type SampledScript = {
+  script: string | null;
+  page: number | null;
+  pagesTried: number[];
+  // What every page that answered said, where a script was asked for — so an outvoted page can be named
+  reads?: { script: string; page: number }[];
+};
 
 // What the sampler reads a rendered page with. The defaults run the binaries; a test answers from
 // a table, so the search itself can be asked without a book printed in three scripts.
@@ -223,12 +229,14 @@ export type ScriptReaders = {
 };
 const binaryReaders: ScriptReaders = { render: run, detect: detectScript };
 
-// Renders the candidate pages at RENDER_DPI into a scratch directory of its own and reads the first
-// script OSD answers with that `accept` wants — for a language whose pack follows the page's
-// script, one of its own, so a page printed in another script does not end the search — and which
-// page it was read from. When no page reads in a wanted script, the first script any page read is
-// answered, so the caller can say what it saw. Both engines sample this way: OSD guessed wrong on
-// a 150 dpi render of a clean English page, so nothing lower is trusted.
+// Renders the candidate pages at RENDER_DPI into a scratch directory of its own and reads what OSD
+// says of them. Without `accept` every script will do, and the first page OSD answers decides.
+// With it — a language whose pack follows the page's script — every candidate is asked, the pages
+// reading in a script `accept` wants are counted and the script most of them read in wins, the
+// earlier page where they split evenly; so one page in the language's other script, an abstract
+// say, is outvoted rather than read as the book. When no page reads in a wanted script, the first
+// script any page read is answered, so the caller can say what it saw. Both engines sample this
+// way: OSD guessed wrong on a 150 dpi render of a clean English page, so nothing lower is trusted.
 export async function samplePageScript(
   pdfPath: string,
   pages: number,
@@ -240,8 +248,7 @@ export async function samplePageScript(
   const sampleDir = path.join(workDir, "osd");
   await mkdir(sampleDir, { recursive: true });
   const pagesTried = scriptSamplePages(pages);
-  let wanted: { script: string; page: number } | null = null;
-  let other: { script: string; page: number } | null = null;
+  const reads: { script: string; page: number }[] = [];
   try {
     for (const candidate of pagesTried) {
       await readers.render("pdftoppm", ["-r", String(RENDER_DPI), "-png", "-gray", "-f", String(candidate), "-l", String(candidate), pdfPath, path.join(sampleDir, "pg")], signal);
@@ -250,17 +257,44 @@ export async function samplePageScript(
       const script = await readers.detect(path.join(sampleDir, rendered), signal);
       await rm(path.join(sampleDir, rendered), { force: true }).catch(() => {});
       if (!script) continue;
-      if (!accept || accept(script)) {
-        wanted = { script, page: candidate };
-        break;
-      }
-      other ??= { script, page: candidate };
+      reads.push({ script, page: candidate });
+      if (!accept) break;
     }
   } finally {
     await rm(sampleDir, { recursive: true, force: true }).catch(() => {});
   }
-  const found = wanted ?? other;
-  return { script: found?.script ?? null, page: found?.page ?? null, pagesTried };
+  const wanted = accept ? reads.filter((read) => accept(read.script)) : reads;
+  const chosen = (accept ? mostReadScript(wanted) : wanted[0]) ?? reads[0];
+  // With a filter every page's answer is kept, so the caller can say when one page was outvoted
+  return accept
+    ? { script: chosen?.script ?? null, page: chosen?.page ?? null, pagesTried, reads }
+    : { script: chosen?.script ?? null, page: chosen?.page ?? null, pagesTried };
+}
+
+// The script the most of these pages read in; where two tie, the one read first. The page answered
+// is the first the winning script was read on.
+function mostReadScript(reads: { script: string; page: number }[]): { script: string; page: number } | null {
+  let best: { script: string; page: number; count: number } | null = null;
+  for (const read of reads) {
+    const count = reads.filter((other) => other.script === read.script).length;
+    if (!best || count > best.count) best = { ...read, count };
+  }
+  return best ? { script: best.script, page: best.page } : null;
+}
+
+// What a book's pages are read in, for either engine. A language whose pack follows the page's
+// script is asked about itself — every candidate, most pages read deciding; with no language, or a
+// language read with one pack, the first page OSD answers.
+export function sampleBookScript(
+  pdfPath: string,
+  pages: number,
+  workDir: string,
+  signal: AbortSignal | undefined,
+  language: string | null,
+  readers?: ScriptReaders,
+): Promise<SampledScript> {
+  const accept = language && languageFollowsScript(language) ? readsScript(language) : undefined;
+  return samplePageScript(pdfPath, pages, workDir, signal, accept, readers);
 }
 
 // The share of a page's words the pack was confident about — the trial's yardstick.
@@ -326,7 +360,16 @@ export async function chooseScriptPack(
   const languageName = tesseractLanguage(language).name;
   const own = sampled.script !== null ? scripts.find((entry) => entry.script === sampled.script) : undefined;
   if (own) {
-    await io.log(`${own.script} script on page ${sampled.page} — reading it as ${own.name}`);
+    // Where pages of one book read in both of its language's scripts, the tally is said: the page
+    // that lost decided nothing, and a reader of the log should see why
+    const reads = sampled.reads ?? [];
+    const outvoted = reads.filter((read) => read.script !== own.script);
+    if (outvoted.length > 0) {
+      const same = reads.length - outvoted.length;
+      await io.log(`${own.script} script on ${same} of the ${reads.length} pages that read — page ${outvoted.map((read) => read.page).join(", page ")} read ${outvoted[0]?.script} — reading it as ${own.name}`);
+    } else {
+      await io.log(`${own.script} script on page ${sampled.page} — reading it as ${own.name}`);
+    }
     return io.missingOwnPack({ pack: own.pack, name: own.name });
   }
   // The sampler asked every candidate for a script the language reads; what it says here is that
@@ -340,7 +383,7 @@ export async function chooseScriptPack(
       await io.log(`${prefix} — reading it as ${choice.choice.name}, the only ${languageName} pack installed`);
       return choice.choice;
     case "trial": {
-      // The last page asked: the book's middle where nothing was read, deeper in than front matter
+      // The last page asked — in a long book its middle, which is likelier body text than page 5
       const trialPage = sampled.pagesTried.at(-1);
       if (trialPage === undefined) return io.refuse(`${prefix} — there is no page to try the ${languageName} packs on`);
       const packs = choice.choices.map((c) => c.pack);
@@ -372,8 +415,9 @@ function requireInstalled(installed: string[], choice: TesseractLanguage): Tesse
 // Serbian is the one language whose pack follows that script even when it is set.
 async function chooseLanguage(installed: string[], language: string | null, pdfPath: string, pages: number, workDir: string, signal: AbortSignal | undefined, log: (msg: string) => Promise<void>): Promise<TesseractLanguage> {
   if (language && !languageFollowsScript(language)) return requireInstalled(installed, tesseractLanguage(language));
-  // For a language written in two scripts, a page printed in another one does not end the search
-  const sampled = await samplePageScript(pdfPath, pages, workDir, signal, language ? readsScript(language) : undefined);
+  // For a language written in two scripts every candidate is asked and the script most pages read
+  // in decides; one page in the other script — an abstract, say — is outvoted
+  const sampled = await sampleBookScript(pdfPath, pages, workDir, signal, language);
   if (language) {
     const chosen = await chooseScriptPack(language, sampled, installed, {
       pdfPath,

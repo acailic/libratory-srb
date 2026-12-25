@@ -19,8 +19,8 @@ afterEach(() => {
 });
 
 import { ExtractAbortedError } from "./marker.ts";
-import { parseTsv, pdfPageSizes, runTesseractOcr, samplePageScript, scriptSamplePages } from "./ocr-tesseract.ts";
-import { readsScript } from "./tesseract-languages.ts";
+import { chooseScriptPack, parseTsv, pdfPageSizes, runTesseractOcr, sampleBookScript, samplePageScript, scriptSamplePages } from "./ocr-tesseract.ts";
+import { packName, readsScript } from "./tesseract-languages.ts";
 import { extractPdfRawText, pdfHasTextLayer } from "./pdf-raw-text.ts";
 
 const FIXTURE = path.resolve(import.meta.dirname, "../../test/fixtures/scanned-page.pdf");
@@ -51,7 +51,7 @@ describe("scriptSamplePages", () => {
 });
 
 // The sampler's search, answered from a table in place of OSD: what each candidate page reads
-describe("samplePageScript", () => {
+describe("the script sampler", () => {
   async function workDir(): Promise<string> {
     const dir = await mkdtemp(path.join(tmpdir(), "script-sample-"));
     dirs.push(dir);
@@ -70,35 +70,99 @@ describe("samplePageScript", () => {
     };
   }
 
-  it("asks the later pages too when an early page reads in a script the language does not", async () => {
-    // Page 5 says Han — an English abstract, say — and page 20 Cyrillic; Serbian reads Cyrillic
-    const sampled = await samplePageScript("book.pdf", 34, await workDir(), undefined, readsScript("sr"), readersFrom({ 5: "Han", 20: "Cyrillic" }));
-    expect(sampled).toEqual({ script: "Cyrillic", page: 20, pagesTried: [5, 20, 17] });
-  });
-
-  it("answers the first script any page read when none reads in one the language does", async () => {
-    const dir = await workDir();
-    const sampled = await samplePageScript("book.pdf", 34, dir, undefined, readsScript("sr"), readersFrom({ 5: "Han", 20: "Han" }));
-    expect(sampled).toEqual({ script: "Han", page: 5, pagesTried: [5, 20, 17] });
-    expect(await exists(path.join(dir, "osd"))).toBe(false);
-  });
-
-  it("stops at the first page OSD answers when every script will do", async () => {
-    const asked: string[] = [];
-    const readers = readersFrom({ 5: "Han", 20: "Cyrillic" });
-    const sampled = await samplePageScript("book.pdf", 34, await workDir(), undefined, undefined, {
-      ...readers,
-      render: async (command: string, args: string[], signal: AbortSignal | undefined) => {
-        asked.push(args.join(" "));
-        await readers.render(command, args, signal);
-      },
+  describe("samplePageScript", () => {
+    it("stops at the first page OSD answers when every script will do", async () => {
+      const asked: string[] = [];
+      const readers = readersFrom({ 5: "Han", 20: "Cyrillic" });
+      const sampled = await samplePageScript("book.pdf", 34, await workDir(), undefined, undefined, {
+        ...readers,
+        render: async (command: string, args: string[], signal: AbortSignal | undefined) => {
+          asked.push(args.join(" "));
+          await readers.render(command, args, signal);
+        },
+      });
+      expect(sampled).toEqual({ script: "Han", page: 5, pagesTried: [5, 20, 17] });
+      expect(asked).toHaveLength(1);
     });
-    expect(sampled).toEqual({ script: "Han", page: 5, pagesTried: [5, 20, 17] });
-    expect(asked).toHaveLength(1);
+
+    it("asks the later pages too when an early page reads in a script the language does not", async () => {
+      // Page 5 says Han — a page of Chinese, say — and page 20 Cyrillic; Serbian reads Cyrillic.
+      // What every page answered travels with the answer, so an outvoted page can be named
+      const sampled = await samplePageScript("book.pdf", 34, await workDir(), undefined, readsScript("sr"), readersFrom({ 5: "Han", 20: "Cyrillic" }));
+      expect(sampled).toEqual({ script: "Cyrillic", page: 20, pagesTried: [5, 20, 17], reads: [{ script: "Han", page: 5 }, { script: "Cyrillic", page: 20 }] });
+    });
+
+    it("goes by the script most of the pages read, so one page in the language's other script does not decide", async () => {
+      // A Cyrillic book with a Latin abstract on page 5: Latin is a script Serbian reads, so the
+      // page is not passed over — it is outvoted, whichever way round the two scripts come
+      const latinFirst = await samplePageScript("book.pdf", 34, await workDir(), undefined, readsScript("sr"), readersFrom({ 5: "Latin", 20: "Cyrillic", 17: "Cyrillic" }));
+      expect(latinFirst).toMatchObject({ script: "Cyrillic", page: 20, pagesTried: [5, 20, 17] });
+      const cyrillicFirst = await samplePageScript("book.pdf", 34, await workDir(), undefined, readsScript("sr"), readersFrom({ 5: "Cyrillic", 20: "Latin", 17: "Latin" }));
+      expect(cyrillicFirst).toMatchObject({ script: "Latin", page: 20, pagesTried: [5, 20, 17] });
+    });
+
+    it("keeps the earlier page when the pages that read split evenly", async () => {
+      const sampled = await samplePageScript("book.pdf", 34, await workDir(), undefined, readsScript("sr"), readersFrom({ 5: "Latin", 20: "Cyrillic" }));
+      expect(sampled).toMatchObject({ script: "Latin", page: 5, pagesTried: [5, 20, 17] });
+    });
+
+    it("answers the first script any page read when none reads in one the language does", async () => {
+      const dir = await workDir();
+      const sampled = await samplePageScript("book.pdf", 34, dir, undefined, readsScript("sr"), readersFrom({ 5: "Han", 20: "Han" }));
+      expect(sampled).toMatchObject({ script: "Han", page: 5, pagesTried: [5, 20, 17] });
+      expect(await exists(path.join(dir, "osd"))).toBe(false);
+    });
+
+    it("says nothing, and names the one page it asked, when that page reads in no script at all", async () => {
+      expect(await samplePageScript("book.pdf", 1, await workDir(), undefined, readsScript("sr"), readersFrom({}))).toEqual({ script: null, page: null, pagesTried: [1], reads: [] });
+    });
   });
 
-  it("says nothing, and names the one page it asked, when that page reads in no script at all", async () => {
-    expect(await samplePageScript("book.pdf", 1, await workDir(), undefined, readsScript("sr"), readersFrom({}))).toEqual({ script: null, page: null, pagesTried: [1] });
+  describe("sampleBookScript", () => {
+    it("lets the first page OSD answers decide for a language read with one pack, and for no language", async () => {
+      // Bulgarian is read with one pack whatever the page says, and with no language any script will do
+      const said = { 5: "Han", 20: "Cyrillic" };
+      expect(await sampleBookScript("book.pdf", 34, await workDir(), undefined, "bg", readersFrom(said))).toEqual({ script: "Han", page: 5, pagesTried: [5, 20, 17] });
+      expect(await sampleBookScript("book.pdf", 34, await workDir(), undefined, null, readersFrom(said))).toEqual({ script: "Han", page: 5, pagesTried: [5, 20, 17] });
+    });
+
+    it("asks every candidate for a language written in two scripts", async () => {
+      const sampled = await sampleBookScript("book.pdf", 34, await workDir(), undefined, "sr", readersFrom({ 5: "Latin", 20: "Cyrillic", 17: "Cyrillic" }));
+      expect(sampled).toMatchObject({ script: "Cyrillic", page: 20, pagesTried: [5, 20, 17] });
+    });
+  });
+
+  describe("chooseScriptPack", () => {
+    // The decision with nothing to run: the pack installed, no trial, the log kept
+    async function decide(sampled: Parameters<typeof chooseScriptPack>[1], installed = ["srp", "srp_latn"]) {
+      const logs: string[] = [];
+      const chosen = await chooseScriptPack("sr", sampled, installed, {
+        pdfPath: "book.pdf",
+        workDir: await workDir(),
+        trialShares: async () => { throw new Error("no trial expected"); },
+        refuse: async () => { throw new Error("no refusal expected"); },
+        missingOwnPack: async (entry) => ({ pack: entry.pack, name: entry.name }),
+        log: async (message) => { logs.push(message); },
+      });
+      return { chosen, logs };
+    }
+
+    it("says how the pages split, naming the page that lost, when a book reads in both of its language's scripts", async () => {
+      const outvoted = await decide({ script: "Cyrillic", page: 20, pagesTried: [5, 20, 17], reads: [{ script: "Latin", page: 5 }, { script: "Cyrillic", page: 20 }] });
+      expect(outvoted.chosen).toMatchObject({ pack: "srp" });
+      expect(outvoted.logs).toEqual([`Cyrillic script on 1 of the 2 pages that read — page 5 read Latin — reading it as ${packName("srp")}`]);
+      // Whichever way round they come, the page that did not win is the one named
+      const otherWay = await decide({ script: "Latin", page: 5, pagesTried: [5, 20, 17], reads: [{ script: "Latin", page: 5 }, { script: "Cyrillic", page: 20 }] });
+      expect(otherWay.chosen).toMatchObject({ pack: "srp_latn" });
+      expect(otherWay.logs).toEqual([`Latin script on 1 of the 2 pages that read — page 20 read Cyrillic — reading it as ${packName("srp_latn")}`]);
+    });
+
+    it("says only the page when every page that read agrees, and counts a page in a script the language has no pack for as one that lost", async () => {
+      const agreed = await decide({ script: "Cyrillic", page: 20, pagesTried: [5, 20, 17], reads: [{ script: "Cyrillic", page: 20 }] });
+      expect(agreed.logs).toEqual([`Cyrillic script on page 20 — reading it as ${packName("srp")}`]);
+      const foreign = await decide({ script: "Cyrillic", page: 20, pagesTried: [5, 20, 17], reads: [{ script: "Han", page: 5 }, { script: "Cyrillic", page: 20 }, { script: "Cyrillic", page: 17 }] });
+      expect(foreign.logs).toEqual([`Cyrillic script on 2 of the 3 pages that read — page 5 read Han — reading it as ${packName("srp")}`]);
+    });
   });
 });
 

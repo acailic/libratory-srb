@@ -17,10 +17,10 @@ import { z } from "zod";
 
 import { resolveLlm, type LlmModelDef } from "./llm.ts";
 import { ExtractAbortedError } from "./marker.ts";
-import { chooseScriptPack, confidentShares, pdfPageSizes, parseTsv, samplePageScript, type OcrPage, type PdfPageSize, type SampledScript } from "./ocr-tesseract.ts";
+import { chooseScriptPack, confidentShares, pdfPageSizes, parseTsv, sampleBookScript, type OcrPage, type PdfPageSize, type SampledScript } from "./ocr-tesseract.ts";
 import { pdfHasTextLayer } from "./pdf-raw-text.ts";
 import { writeTextLayer, type TextLayerPage, type TextLayerWriter } from "./pdf-text-layer.ts";
-import { languageFollowsScript, packsForScript, readsScript, tesseractLanguage } from "./tesseract-languages.ts";
+import { languageFollowsScript, packsForScript, tesseractLanguage } from "./tesseract-languages.ts";
 import { ensureTessdata, installedPacks, tesseractEnv } from "./tessdata.ts";
 import type { Box } from "./word-alignment.ts";
 import { placeOcrPage, reconcileNativeBlocks } from "./ocr-geometry.ts";
@@ -421,11 +421,10 @@ async function makeReference(language: string | null, pdfPath: string, pages: nu
   await ensureTessdata();
   // A script-following language needs the page's script too, or it can never pick between its packs.
   // The same sample the Tesseract engine takes: candidate pages rendered at 300 dpi, not the model's
-  // compact JPEGs, since OSD guessed wrong on a 150 dpi render of a clean English page — and, for
-  // such a language, a page printed in another script does not end the search.
+  // compact JPEGs, since OSD guessed wrong on a 150 dpi render of a clean English page.
   const sampled = language && !languageFollowsScript(language)
     ? null
-    : await samplePageScript(pdfPath, pages, workDir, signal, language ? readsScript(language) : undefined);
+    : await sampleBookScript(pdfPath, pages, workDir, signal, language);
   const pack = await chooseReferencePack(language, sampled, pdfPath, workDir, log, signal);
   if (!pack) {
     await log("No local OCR pack: the AI text is kept without page positions");
