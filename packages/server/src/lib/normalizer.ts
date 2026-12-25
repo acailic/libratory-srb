@@ -28,9 +28,11 @@ export function normalizeForTts(text: string, options: { preserveVerse?: boolean
   out = out.replace(/<?https?:\/\/\S+/g, "");
 
   // Rejoin hyphenated line breaks: "con-\n" → "con". Word characters in the Unicode sense —
-  // \w is ASCII-only, so no Cyrillic letter and none of č ć š ž đ ever matched — with only
-  // spaces or tabs allowed around the break, so a paragraph break still keeps its paragraphs.
-  if (!options.preserveVerse) out = out.replace(/([\p{L}\p{N}_])[ \t]*-\r?\n[ \t]*([\p{L}\p{N}_])/gu, "$1$2");
+  // \w is ASCII-only, so no Cyrillic letter and none of č ć š ž đ ever matched. The hyphen hangs
+  // on the letter before it, as a hyphenation's does; one with a space before it is a dash that
+  // ended a line and stays. Spaces or tabs may follow it around one line end, so a paragraph
+  // break still keeps its paragraphs.
+  if (!options.preserveVerse) out = out.replace(/([\p{L}\p{N}_])-[ \t]*\r?\n[ \t]*([\p{L}\p{N}_])/gu, "$1$2");
 
   // Collapse multiple blank lines into one
   out = out.replace(/\n{3,}/g, "\n\n");

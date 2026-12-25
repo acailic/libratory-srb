@@ -59,6 +59,13 @@ describe("normalizeForTts", () => {
 
   it("leaves a hyphen where a word character does not sit on both sides of the break", () => {
     expect(normalizeForTts("a -\n- b")).toBe("a -\n- b");
+    // A hyphenation hyphen hangs on its letter; one with a space before it is punctuation — a dash
+    // that ended a line — and joining it would glue two words together
+    expect(normalizeForTts("on -\nsledeći")).toBe("on -\nsledeći");
+  });
+
+  it("rejoins across spaces after the hyphen, and leaves the paragraph break that follows alone", () => {
+    expect(normalizeForTts("con- \ntinue\n\nnext")).toBe("continue\n\nnext");
   });
 
   it("collapses multiple blank lines", () => {
