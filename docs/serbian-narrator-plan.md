@@ -57,7 +57,7 @@ imports a module a later task creates.
 ```
 chunk text (server, SR_CHUNKS 180/40)
   └─ scripts/synthesize_sr_tts.py            JSON events, .partial, resume, seed per chunk
-       ├─ sr_styletts2.text_guard.speakable  phonemise as written → protect → try again → Unspeakable
+       ├─ sr_styletts2.text_guard.speakable  protect every chunk → phonemise → Unspeakable; nothing to say → silence
        ├─ sr_styletts2.serbian_tts           phonemize (pieces) → render (audio + Piece records)
        │    ├─ prepare_serbian_tts_g2p       latinize → numbers → espeak-ng sr (short symlink)
        │    ├─ Modules/istftnet, acoustic    the decoder, unchanged from upstream
@@ -111,8 +111,11 @@ again, and Task 9's table names them.
 The resolved decisions below are already taken — plan them, do not reopen them: pause 250 ms
 between chunks; seed `SEED + chunk index` (1-based, as the loop numbers chunks) so a resumed run
 reads the same; chunks of 180/40 for this engine only (`SR_CHUNKS`); the short symlink always
-exists under its own name `/tmp/libratory-espeak-sr-<uid>`; `q w x y` left as written; symbols
-dropped by Unicode category; `°C`/`°F` spelled out; a `notice` event on a rewritten chunk; peak
+exists under its own name `/tmp/libratory-espeak-sr-<uid>`; `q w x y` left as written; `q w x y` and every other
+letter no table claims left as written; the protective layer runs on **every** chunk, and what the
+phonemiser refuses is spelled out in words or dropped and named — never kept for it to decide
+(corrected 2026-12-25 after measuring what it does; Task 2 says what and why); `°C`/`°F` spelled
+out; a `notice` event on a rewritten chunk; a chunk with nothing to say is silence; peak
 normalisation per chunk kept — loudness may vary between chunks, something to listen for on the
 first whole book; a cached English preview of a Serbian/Croatian macOS voice stays until deleted
 by hand from `data/previews/`.
@@ -202,6 +205,14 @@ task ends green.
 ---
 
 ### Task 2: The protective layer — `text_guard.py`
+
+**Superseded 2026-12-25 — do not implement from the code below.** The design here (phonemise as
+written, rewrite only when that raises) was corrected after measuring the phonemiser: it names
+emoji aloud, spells a ligature's Unicode name, reads `²` as "two" and swallows `№` `①` `•` without
+raising, and it refuses `½ ¼ ⅓ ± ≈ ≠` and the typographic minus. The rewrite runs on every chunk
+now, spells out what a Serbian reader says in words, and answers `([], "", notice)` for a chunk
+with nothing to say. The section is rewritten with the final code once that review is done; until
+then `scripts/sr_styletts2/text_guard.py` and its two test files in the tree are the contract.
 
 `SerbianG2P.phonemize_transcript(text, {})` raises `ValueError` the moment espeak emits a phone
 outside the model's inventory — a French diacritic, a Russian letter, `°C`. The layer's contract,
@@ -328,10 +339,12 @@ except RuntimeError as exc:
   });
 
   it("names the whole chunk when no single sentence reproduces the failure", () => {
+    // The fake reads each sentence and refuses only the chunk as a whole: no sentence has more
+    // than ten characters, the chunk has twelve
     const r = guard(`
 def paradox(value):
-    if " " in value:
-        raise ValueError("espeak refused the whole chunk")
+    if len(value) > 10:
+        raise RuntimeError("espeak refused the whole chunk")
     return ["p"], value
 try:
     speakable(data["text"], paradox)
@@ -471,14 +484,16 @@ def _mapping_of(ch):
         return "spelled out"
     if lower in SERBIAN_CYRILLIC or lower in SERBIAN_LATIN or lower == "ѕ" or lower in LATIN_UNMAPPED:
         return None
-    category = unicodedata.category(ch)[0]
-    if category == "L":
+    category = unicodedata.category(ch)
+    if category[0] == "L":
         # A letter no table claims (ö, ç, ū): its diacritic goes, the base letter stays — and if
         # even the base is outside every table, the letter is kept as written and the phonemiser,
         # not the guard, decides whether it can be read.
         stripped = "".join(c for c in unicodedata.normalize("NFD", ch) if unicodedata.category(c) != "Mn")
         return stripped if stripped != ch else None
-    if category in ("P", "Z") or category == "Sc" or category == "Nd" or ch == "+":
+    # The whole category, not its first letter: "Sc" and "Nd" are two characters long, and a
+    # truncated comparison would drop every digit and currency sign.
+    if category[0] in ("P", "Z") or category in ("Sc", "Nd") or ch == "+":
         # Decimal digits only: a circled number (①, category No) is page furniture, not a digit
         # the normaliser reads.
         return None
@@ -597,6 +612,12 @@ Expected: lint `0 errors`; typecheck exits 0.
 
 ### Task 3: Durations to positions — `timings.py`
 
+**Corrected after review, 2026-12-25.** `timed_pieces` refuses a piece whose tokens and durations
+differ in length, or that has no frames or no samples: `zip` stopped at the shorter list and every
+phoneme after it took its neighbour's time while every word still matched by sound. The tests now
+pin that, the transliteration in `key_text` (the stub used to return its argument, so the case
+could not fail) and the whole-chunk measurement. The code below is the corrected one.
+
 StyleTTS2 predicts one duration (in frames) per phoneme token and builds the audio from them —
 600 samples per frame, no drift over a sentence. `timings.py` turns what the renderer answers
 about each piece into the `(phoneme, start sample, end sample)` triples
@@ -624,8 +645,9 @@ import { describe, expect, it } from "vitest";
 import { scriptPath } from "./paths.ts";
 
 // timings.py is standard library only, so the system python3 runs it. key_text gets a stub
-// transliteration here — the real latinize() needs espeakng_loader and is asserted in
-// sr-g2p.test.ts, which runs the main environment's interpreter.
+// transliteration here (one that changes its argument, or the case could not fail) — the real
+// latinize() needs espeakng_loader and is asserted in sr-g2p.test.ts, which runs the main
+// environment's interpreter.
 function timings(): Record<string, unknown> {
   const program = `
 import json, sys
@@ -634,11 +656,19 @@ from sr_styletts2.timings import Piece, timed_pieces, to_ipa, key_text
 first = Piece(tokens=["<bos>", "k", "ɲ", "<eos>"], durations=[2, 3, 4, 5], samples=14 * 600, start=0)
 second = Piece(tokens=["<bos>", "i", "ɡ", "<eos>"], durations=[2, 2, 2, 2], samples=8 * 600, start=14 * 600 + 4800)
 drift = Piece(tokens=["<bos>", "a", "<eos>"], durations=[2, 3, 5], samples=10 * 300, start=0)
+sloppy = Piece(tokens=["<bos>", "a", "<eos>"], durations=[4, 4, 4], samples=12 * 601, start=14 * 600 + 4800)
+over = Piece(tokens=["<bos>", "a", "<eos>"], durations=[4, 4, 4], samples=12 * 601 + 1, start=0)
+ragged = Piece(tokens=["<bos>", "a", "b", "c", "<eos>"], durations=[2, 3, 4, 5], samples=14 * 600, start=14 * 600 + 4800)
+silent = Piece(tokens=["<bos>", "a", "<eos>"], durations=[0, 0, 0], samples=0, start=0)
 print(json.dumps({
     "timed": timed_pieces([first, second]),
-    "key": key_text(["Prva", "druga"], lambda t: t),
+    "mixed": timed_pieces([first, sloppy]),
+    "key": key_text(["Prva", "druga"], str.lower),
     "ipa": to_ipa("\\ue000j\\ue001"),
     "empty": timed_pieces([drift]),
+    "over": timed_pieces([over]),
+    "ragged": timed_pieces([first, ragged]),
+    "silent": timed_pieces([first, silent]),
     "nothing": timed_pieces([]),
 }))
 `;
@@ -664,13 +694,29 @@ describe("timings.timed_pieces", () => {
     expect(r.ipa).toBe("aːjoʊ");
   });
 
+  it("measures the frame across the whole chunk, and accepts one a sample off", () => {
+    // (8400 + 7212) samples over 26 frames is 600.46: measured per piece, k would start at 1200
+    expect(r.mixed).toEqual([
+      ["k", 1201, 3002],
+      ["ɲ", 3002, 5404],
+      ["a", 15602, 18004],
+    ]);
+  });
+
   it("gives no timings when the durations do not describe the audio", () => {
     expect(r.empty).toEqual([]);
+    expect(r.over).toEqual([]);
     expect(r.nothing).toEqual([]);
   });
 
-  it("joins the written tokens back into the alignment key", () => {
-    expect(r.key).toBe("Prva druga");
+  it("gives no timings when a piece's tokens and durations disagree, or it has no frames", () => {
+    // zip would stop at the shorter list and every phoneme after it would take its neighbour's time
+    expect(r.ragged).toEqual([]);
+    expect(r.silent).toEqual([]);
+  });
+
+  it("transliterates each written token into the alignment key", () => {
+    expect(r.key).toBe("prva druga");
   });
 });
 ```
@@ -738,10 +784,15 @@ def timed_pieces(pieces):
     are no timings — the chunk falls back to sentence highlighting, as an engine without word
     timings does. <bos> and <eos> take frames — the clock runs over them — but name no phoneme.
     """
+    if not pieces:
+        return []
+    # Each piece's two lists must agree before anything is zipped: zip stops at the shorter one,
+    # and a producer that dropped a token or a duration would shift every phoneme after it while
+    # every word still matched by sound.
+    if any(len(piece.tokens) != len(piece.durations) or not sum(piece.durations) or not piece.samples for piece in pieces):
+        return []
     total_frames = sum(sum(piece.durations) for piece in pieces)
     total_samples = sum(piece.samples for piece in pieces)
-    if not pieces or total_frames == 0 or total_samples == 0:
-        return []
     per_frame = total_samples / total_frames
     if abs(per_frame - SAMPLES_PER_FRAME) > 1:
         return []
@@ -779,6 +830,12 @@ Expected: lint `0 errors`; typecheck exits 0.
 ---
 
 ### Task 4: The vendored package
+
+**Corrected after review, 2026-12-25.** Every changed line of `serbian_tts.py` carries its
+marker now (its two relative imports and the `weights_dir` parameter did not), the README says that
+upstream's command-line `main()` cannot run here and that the engine is POSIX-only, and the test
+ties the spoken text to the phonemes (it phonemises exactly like the written text, except the
+affricate `ѕ`, which is spelled `dz` when written). The code below is the corrected one.
 
 `scripts/sr_styletts2/` gains the model's release code, byte-identical where untouched, with the
 two modified files carrying only marked changes. Source for every copy is the audition's checkout
@@ -842,6 +899,8 @@ out["latn"] = g2p.phonemize_transcript(data["latn"], {})
 out["dz"] = g2p.phonemize_transcript(data["dz"], {})
 out["spokenNumber"] = g2p.spoken_text(data["spokenNumber"])
 out["spokenPlain"] = g2p.spoken_text(data["spokenPlain"])
+out["spokenDz"] = g2p.spoken_text("ѕид")
+out["spokenRoundTrip"] = g2p.phonemize_transcript(g2p.spoken_text(data["spokenNumber"]), {}) == g2p.phonemize_transcript(data["spokenNumber"], {})
 out["key"] = key_text(data["cyrl"].split(), latinize)
 out["link"] = str(espeak_data_parent())
 out["inventoryOk"] = all(c in TOKEN_TO_ID for c in out["cyrl"])
@@ -880,6 +939,12 @@ describe.skipIf(!g2pReady)("the vendored Serbian G2P", () => {
     expect(r.spokenNumber).not.toMatch(/[Ѐ-ӿ]/);
     expect(r.spokenNumber).toMatch(/godine/i);
     expect(r.spokenPlain).toBe("Knjiga je na stolu.");
+  });
+
+  it("answers a spoken text that phonemises exactly like the written one", () => {
+    expect(r.spokenRoundTrip).toBe(true);
+    // The affricate the phonemes carry as one code is spelled "dz" in the spoken text
+    expect(r.spokenDz).toBe("dzid");
   });
 
   it("aligns word timings on a transliterated copy of the chunk", () => {
@@ -1047,8 +1112,8 @@ from torch import nn
 from transformers import AlbertConfig, AlbertModel
 
 from .acoustic import TextEncoder, ProsodyPredictor, synthesize_with_style  # Vendored change: relative imports
-from .Modules.istftnet import Decoder
-from .prepare_serbian_tts_g2p import SerbianG2P
+from .Modules.istftnet import Decoder  # Vendored change: relative import
+from .prepare_serbian_tts_g2p import SerbianG2P  # Vendored change: relative import
 from .timings import Piece  # Vendored change: what render answers about each piece
 
 ROOT = Path(__file__).resolve().parent
@@ -1057,7 +1122,7 @@ PAUSE_SAMPLES = 24000 // 5  # Vendored change: named, so the piece records can c
 
 
 class SerbianTTS:
-    def __init__(self, model_dir=ROOT, device="auto", weights_dir=None):
+    def __init__(self, model_dir=ROOT, device="auto", weights_dir=None):  # Vendored change: weights_dir — the weights' directory
         root = Path(model_dir)
         # Vendored change: the weights live in the hub cache (weights_dir); the code and the three
         # small configs are vendored beside this file and always come from the package itself.
@@ -1208,7 +1273,10 @@ Local changes (each marked `# Vendored change:` in the file):
   come from the package itself; `phonemize`/`render` split the upstream `synthesize` so the
   narrator can phonemise first (where unspeakable text raises) and render after, and `render`
   answers each piece's tokens and durations, inserting the model's 4800-sample pause between
-  pieces itself so the timings stay true. Imports are relative.
+  pieces itself so the timings stay true. Imports are relative. Upstream's command-line `main()`
+  is carried for provenance and does not run here: its imports are relative and no weights sit
+  beside the package. `scripts/synthesize_sr_tts.py` is the entry point, and the phonemiser's short
+  link (`os.getuid`, `/tmp`) makes the engine POSIX-only.
 
 Written for Libratory, not upstream: `text_guard.py` (the protective layer in front of the
 phonemiser), `timings.py` (per-phoneme durations to word-timing positions), `measure_placement.py`
@@ -1221,7 +1289,7 @@ phonemiser), `timings.py` (per-phoneme durations to word-timing positions), `mea
 cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/sr-g2p.test.ts
 ```
 
-Expected: all five cases pass.
+Expected: all six cases pass.
 
 - [ ] **Step 8: Import smoke, both interpreters**
 
@@ -1231,8 +1299,9 @@ python3 -c "import sys; sys.path.insert(0, 'scripts'); from sr_styletts2.text_gu
 grep -c "Vendored change" scripts/sr_styletts2/prepare_serbian_tts_g2p.py scripts/sr_styletts2/serbian_tts.py
 ```
 
-Expected: `stdlib ok`; `torch ok dragana`; counts `6` and `6` — each file carries one marker
-mention in its docstring plus five marked changes.
+Expected: `stdlib ok`; `torch ok dragana`; counts `6` and `9` — `prepare_serbian_tts_g2p.py` carries one marker
+mention in its docstring plus five marked changes; `serbian_tts.py` the same mention plus eight
+marked lines.
 
 - [ ] **Step 9: Repo checks**
 
@@ -1414,12 +1483,20 @@ Expected: lint `0 errors`; typecheck exit 0; the bundle test file passes.
 
 ### Task 6: The narrator script
 
+**Corrected 2026-12-25, before implementation.** Three things the reviews of Tasks 2–4 changed
+in this script's contract: a chunk with nothing to say — a scene break, a line of punctuation —
+comes back from `speakable` as an empty list of pieces and is written as silence with no words,
+not a failed chapter; a chunk whose durations do not describe its audio is announced in a `notice`
+event on stdout (the server shows stdout events, and nothing on stderr is seen unless the job
+fails); and the weights are resolved one by one in `weight_dir` before the model is built, so a
+missing bundle fails with its own message instead of safetensors'. The code below carries all three.
+
 `scripts/synthesize_sr_tts.py` speaks a chunked chapter through the vendored package, with the
 same contract as `synthesize_mms_tts.py`: JSON events on stdout (`chunks`, `progress`, `done`,
 plus `notice` when a chunk was rewritten), `.partial` renamed when whole and removed on failure,
 resume from existing chunk audio, `HF_HUB_OFFLINE=1` honoured by the caller, one seed per chunk.
 Word timings ride on the model's durations; a rewrite is logged; an unspeakable sentence fails
-the run with its name in the error.
+the run with its name in the error, and a chunk with nothing to say — a scene break — is silence.
 
 **Files:**
 - Create: `scripts/synthesize_sr_tts.py`
@@ -1466,12 +1543,12 @@ and at the end of the file:
 
 ```ts
 describe.skipIf(!weightsPresent)("the Serbian narrator end to end", () => {
-  it("narrates two chunks and times most of their words", async () => {
+  it("narrates two spoken chunks around a silent one, and times most of their words", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "sr-narrator-"));
     const input = path.join(dir, "input.txt");
     const output = path.join(dir, "ch000.wav");
     const chunksDir = path.join(dir, "chunks");
-    await writeFile(input, "Књига је на столу.\fГодине 1943. у Београду је живело око 370.000 становника.", "utf-8");
+    await writeFile(input, "Књига је на столу.\f* * *\fГодине 1943. у Београду је живело око 370.000 становника.", "utf-8");
     const run = spawnSync(
       python,
       [scriptPath("synthesize_sr_tts.py"), "--input", input, "--output", output, "--voice", "dragana", "--chunks-dir", chunksDir],
@@ -1484,9 +1561,11 @@ describe.skipIf(!weightsPresent)("the Serbian narrator end to end", () => {
     // Only lines that start a JSON object are events; espeak or a library may print otherwise.
     const events = run.stdout.split("\n").filter((line) => line.startsWith("{"))
       .map((line) => JSON.parse(line) as { type: string; total?: number });
-    expect(events[0]).toMatchObject({ type: "chunks", total: 2 });
+    expect(events[0]).toMatchObject({ type: "chunks", total: 3 });
     expect(events.at(-1)).toMatchObject({ type: "done" });
     expect(existsSync(output)).toBe(true);
+    // The middle chunk has nothing to say: silence and no words, not a failed chapter
+    expect(JSON.parse(await readFile(path.join(chunksDir, "chunk-002.words.json"), "utf-8"))).toEqual([]);
     const words = JSON.parse(await readFile(path.join(chunksDir, "chunk-001.words.json"), "utf-8")) as {
       text: string; startMs: number; endMs: number;
     }[];
@@ -1625,7 +1704,7 @@ from phoneme_words import chunk_words  # noqa: E402
 from sr_styletts2.prepare_serbian_tts_g2p import latinize  # noqa: E402
 from sr_styletts2.serbian_tts import SerbianTTS, VOICES  # noqa: E402
 from sr_styletts2.text_guard import speakable  # noqa: E402
-from sr_styletts2.timings import key_text, timed_pieces, to_ipa  # noqa: E402
+from sr_styletts2.timings import SAMPLES_PER_FRAME, key_text, timed_pieces, to_ipa  # noqa: E402
 
 SR_REPO = "adlinga/styletts2-76m-serbian"
 SR_REVISION = "5b451e8a938f94b4c38b6158fc72be74c67a0a09"
@@ -1713,26 +1792,39 @@ def main() -> None:
             pieces, spoken, rewritten = speakable(chunk, read)
             if rewritten:
                 print(json.dumps({"type": "notice", "message": f"Chunk {index} rewritten for the Serbian voice: {rewritten}"}), flush=True)
-            signal, records = tts.render(pieces, args.voice, with_timing=True)
-            if device.type == "mps":
-                # Each chunk is a new shape, and the MPS allocator otherwise caches every freed buffer
-                torch.mps.empty_cache()
-            waveform = signal.numpy()
-            timed = timed_pieces(records)
+            words = []
+            if not pieces:
+                # Nothing in this chunk is there to say — a scene break, a line of punctuation. It is
+                # the silence between two pauses, not a failure.
+                waveform = np.zeros(0, dtype=np.float32)
+            else:
+                signal, records = tts.render(pieces, args.voice, with_timing=True)
+                if device.type == "mps":
+                    # Each chunk is a new shape, and the MPS allocator otherwise caches every freed buffer
+                    torch.mps.empty_cache()
+                waveform = signal.numpy()
+                timed = timed_pieces(records)
+                if not timed:
+                    # The chunk falls back to sentence highlighting — but a wrong constant or a drifting
+                    # model would do that to every chunk of every book and leave no trace
+                    frames = sum(sum(record.durations) for record in records)
+                    samples = sum(record.samples for record in records)
+                    print(json.dumps({"type": "notice", "message": f"Chunk {index} has no word timings: {frames} frames over {samples} samples is not {SAMPLES_PER_FRAME} per frame"}), flush=True)
+                if timed:
+                    try:
+                        # Aligned on a transliterated copy of the chunk — Cyrillic Књига never equals
+                        # Latin Knjiga by letter — with the original tokens put back before the timings
+                        # are written, so the sync map carries the page's own words.
+                        words = chunk_words(key_text(chunk.split(), latinize), spoken, phonemize_word, timed, sample_rate)
+                        for word, token in zip(words, chunk.split()):
+                            word["text"] = token
+                    except Exception as exc:  # timings are a bonus; a failure costs them, not the chapter
+                        print(f"word timings failed for chunk {index}: {exc}", file=sys.stderr)
+                        words = []
 
             if args.chunks_dir:
                 os.makedirs(args.chunks_dir, exist_ok=True)
                 sf.write(os.path.join(args.chunks_dir, f"chunk-{index:03d}.wav"), waveform, sample_rate)
-                try:
-                    # Aligned on a transliterated copy of the chunk — Cyrillic Књига never equals
-                    # Latin Knjiga by letter — with the original tokens put back before the timings
-                    # are written, so the sync map carries the page's own words.
-                    words = chunk_words(key_text(chunk.split(), latinize), spoken, phonemize_word, timed, sample_rate)
-                    for word, token in zip(words, chunk.split()):
-                        word["text"] = token
-                except Exception as exc:  # timings are a bonus; a failure costs them, not the chapter
-                    print(f"word timings failed for chunk {index}: {exc}", file=sys.stderr)
-                    words = []
                 write_chunk_words(args.chunks_dir, index, words)
 
         out.write(waveform)

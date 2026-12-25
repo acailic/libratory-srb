@@ -195,3 +195,56 @@ The same reviewer read the revised plan (2931 lines) after the author corrected 
 - Nothing was executed: the revised test code was checked by reading and by hand-tracing.
 - Whether the Hub names this repository's weight blobs by their content hash when bytes arrive through xet. The plan's check fails closed — it stops and reports.
 - Whether Task 6's first real narrator run reproduces the controller's speed figures and an empty stderr with espeak and the audio writer in the process as well. That is known only when it runs.
+
+---
+
+## Execution addendum (2026-12-25)
+
+What executing the plan found. The review above was made by reading; these are the places where the
+plan's own code, run, disagreed with the plan. Each is corrected in `docs/serbian-narrator-plan.md`
+and in the code, and the task-scoped reviews are kept under `.superpowers/sdd/review-*.md`.
+
+**Task 1 — nothing.** The lock diff was the two declaration lines; `.uv/uv lock --check` exited 0.
+
+**Task 2 — two errors, then a redesign.**
+
+- `protect()` compared `unicodedata.category(ch)[0]` alone, so the `"Sc"` and `"Nd"` comparisons
+  were dead code and every digit and currency sign was dropped. The implementer's first run found
+  it; neither review had.
+- The whole-chunk test's fake `read` raised on any value containing a space, which sentence 2 keeps,
+  so its expected message contradicted its own fake.
+- **The design was wrong, and only a measurement showed it.** The task review found that
+  `_degrees` glued `25°C` into `25stepeni` and that the drop rule removed fractions and operators,
+  and suggested keeping those "for the phonemiser to decide". Before correcting the plan, the
+  controller ran 153 strings through the real phonemiser — the vendored `SerbianG2P` in the main
+  `.venv`. It **refuses** `½ ¼ ⅓ ± ≈ ≠ ß þ ð`, the typographic minus and Arabic, Hebrew and Chinese
+  letters (`ValueError: Unhandled eSpeak phone '(en)'`), so keeping them would have failed
+  chapters. It **reads** `×` as "puta", `÷` as "podeljeno", `=` as "jednako", `45°` as "stepen",
+  `VIII` as "rimsko osam". It **swallows** `№ ① • ∞ ¥` without a sound. And it **speaks garbage
+  with no error**: an emoji by its name ("😀 ауто" → "blago nasmеjano lice auto"), a ligature by its
+  Unicode name, `™` as "zig", `²` as "dva", `Ⅷ` as the digits of its code point, `ь` as "meki znak".
+  Two things follow. "Phonemise as written first, rewrite only when that raises" never ran for the
+  garbage, because nothing raised — so the layer runs on every chunk now. And "symbols are dropped
+  by category" was wrong both ways — what espeak reads stays, what it refuses is spelled out in
+  words, the rest is dropped and named in the notice.
+- A hole found on the way: a chunk with nothing to say — a `* * *` scene break, a lone `…` — made
+  the vendored `phonemize` raise "Enter Serbian text or phonemes.", which would have failed the
+  chapter. `speakable` now answers `([], "", notice)` for it and Task 6 writes silence.
+
+**Task 3 — the validation boundary.** `timed_pieces` checked only the chunk-wide ratio, and `zip`
+between tokens and durations stops at the shorter list: a producer that dropped a token or a
+duration would shift every phoneme after it while every word still matched by sound. The `key_text`
+case passed a stub that returned its argument, so the transliteration it exists to pin could not
+fail. Both found by the task review; the RED run showed the ragged piece's phonemes at shifted
+times.
+
+**Task 4 — a line that could not typecheck.** `process.getuid()` is optional in `@types/node`
+(Windows), so the brief's test line failed `tsc` with TS2722. `process.getuid?.()` is the form that
+typechecks without `!`; the Python side raises where there is no uid, so the case fails loudly
+there rather than passing falsely. Three changed lines of `serbian_tts.py` carried no marker, and
+the README said nothing about upstream's command-line `main()` not running here. One suggestion
+from the review was wrong when run: "the spoken text phonemises exactly like the written one" does
+not hold for `ѕ` (`ʣ` against `ʥ`), so the round trip is pinned on a sentence without it and `ѕ`
+on its own. Byte-identity of the ten copied files was verified by the controller with `cmp`, and
+the README's release date against the hub's answer for the pinned revision (`createdAt
+2026-11-30T23:29:38Z`).
