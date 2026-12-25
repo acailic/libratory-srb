@@ -8,7 +8,8 @@
 
 **Tech stack:** TypeScript in a pnpm monorepo (`packages/server`: Fastify + tRPC; `packages/web`: React 19 + Vite). Vitest in both packages; the web package imports server `lib/` files directly. Python: the main `.venv` (torch 2.13.0, transformers 4.57.6) — no new environment; `num2words` and `espeakng-loader` are declared in `pyproject.toml` and already in `uv.lock`. Pure Python modules are tested with the system `python3`; anything needing the espeak library or the model runs the `.venv` interpreter through vitest, as `attention-words.test.ts` does.
 
-**Spec:** `tasks/serbian-croatian-narrator.md`, Part 1 only. Parts 2 and 3 (the `sr`/`hr` language codes, the preview sentences, chapter words, export language, OCR by script) are another plan, `docs/serbian-croatian-languages-plan.md`, whose Tasks 1–2 are already on this branch — where this plan depends on them they are in place.
+**Spec:** `docs/serbian-croatian-narrator-spec.md` (the task file, archived when the feature
+landed), Part 1 only. Parts 2 and 3 (the `sr`/`hr` language codes, the preview sentences, chapter words, export language, OCR by script) are another plan, `docs/serbian-croatian-languages-plan.md`, whose Tasks 1–2 are already on this branch — where this plan depends on them they are in place.
 
 ## Global Constraints (bind every task)
 
@@ -107,6 +108,11 @@ the first call (6.9× realtime, MPS warm-up included) and 0.44 s warm (20.3×); 
 the Latin spelling gave audio of identical length and peak. The CPU is supported and unmeasured —
 the plan publishes no CPU figure; Task 6's first-run step prints the versions and the figures
 again, and Task 9's table names them.
+
+**The 20.3× did not survive measurement.** It was one short passage, warm. Task 9's run
+(2026-12-25, alone on the GPU, an Apple M5) speaks 637 chunks through the narrator's whole chain
+and lands at 10.2× and 11.0× over the two long passages, 12.0–14.3× over the short ones and 9.0× on
+the first passage with the warm-up. Those are the figures the README carries (~10–11×).
 
 The resolved decisions below are already taken — plan them, do not reopen them: pause 250 ms
 between chunks; seed `SEED + chunk index` (1-based, as the loop numbers chunks) so a resumed run
@@ -226,8 +232,20 @@ So the layer runs on every chunk: what a Serbian reader says in words is spelled
 reads stays, and the rest is dropped and named in the notice. A chunk with nothing to say — a
 `* * *` scene break — is silence, not a failed chapter; Task 6 writes it so. The first version's
 letter sets had each lost a letter (`š` in the first, `s` in the rewrite) to a rule further down,
-so both alphabets are pinned letter for letter. This section carries the final code; the contract
-in full is the module's docstrings and the two test files.
+so both alphabets are pinned letter for letter.
+
+**Corrected again 2026-12-25, after the rewrite's review.** Every finding was measured against the
+real phonemiser before anything was changed, and the measurements are in the rules' comments: U+02BC
+— a typographic apostrophe, `donʼt` — and the IPA stress marks were *refused*, so an apostrophe
+failed the chapter; non-ASCII digits were silent, so a number vanished from the narration; a soft
+hyphen at a line end split its word; superscript footnote markers were read as "na kvadrat"; `ↀ`
+and its kind, kept as written, were read as their code point's digits. The review's one Important
+claim about the narrator's loop did not reproduce — `chunk_words` answers one word per written
+token, and the page's `kg` took the time of "kg" — and became a smaller change: the rewrite now
+reports which written tokens every rewritten token came from (`rewrite_tokens`), so the narrator
+aligns on the text the voice was given and folds the times back onto the page's own words (Task 6).
+This section carries the final code; the contract in full is the module's docstrings and the two
+test files.
 
 **Files:**
 - Create: `scripts/sr_styletts2/__init__.py`
@@ -242,7 +260,9 @@ in full is the module's docstrings and the two test files.
   the narrator's `value -> (phoneme pieces, spoken text)` and `rewritten` is `""` or the notice;
   `([], "", rewritten)` for a chunk with no letter and no digit; `Unspeakable(RuntimeError)` whose
   attributes are `sentence`, `position`, `total`, `reason` and `more`; `protect(text) -> str`;
-  `split_sentences(text) -> list[str]`.
+  `split_sentences(text) -> list[str]`; `rewrite_tokens(text) -> list[(token, sources)]` — the
+  tokens of `protect(text)` and, for each, the indexes of the tokens of `text` it was made from
+  (Task 6 aligns on them and Task 3's `page_words` folds their times back onto the page's tokens).
 
 - [ ] **Step 1: The tests**
 
@@ -261,7 +281,7 @@ function guard(program: string, input: Record<string, unknown>): Record<string, 
   const header = `
 import json, sys
 sys.path.insert(0, ${JSON.stringify(scriptPath(""))})
-from sr_styletts2.text_guard import protect, split_sentences, speakable
+from sr_styletts2.text_guard import protect, rewrite_tokens, split_sentences, speakable
 data = json.load(sys.stdin)
 `;
   const run = spawnSync("python3", ["-c", header + program], { input: JSON.stringify(input), encoding: "utf-8" });
@@ -305,6 +325,7 @@ print(json.dumps({"latin": sorted(g.SERBIAN_LATIN), "cyrillic": sorted(g.SERBIAN
     expect(protect("5−3")).toBe("5 minus 3");
     expect(protect("5 − 3")).toBe("5 minus 3");
     expect(protect("−5")).toBe("-5");
+    expect(protect("−5 − 3")).toBe("-5 minus 3"); // both uses in one chunk
   });
 
   it("turns vulgar fractions into words, with i after a whole number", () => {
@@ -322,12 +343,28 @@ print(json.dumps({"latin": sorted(g.SERBIAN_LATIN), "cyrillic": sorted(g.SERBIAN
     expect(protect("1↉ kg")).toBe("1 kg"); // ↉ has no Serbian words: dropped
   });
 
-  it("reads superscripts as words and subscripts as digits, and drops an exponent on a number", () => {
+  it("reads a superscript exponent as its words and a subscript as its digit", () => {
     expect(protect("25 km²")).toBe("25 km na kvadrat");
     expect(protect("5 m³")).toBe("5 m na kub");
     expect(protect("H₂O")).toBe("H2O");
-    expect(protect("x⁴")).toBe("x4");
-    expect(protect("10¹")).toBe("10"); // glued to a number it would change the number
+    expect(protect("x⁴")).toBe("x na 4"); // an exponent on a name reads as one too
+    expect(protect("10¹")).toBe("10 na 1"); // glued to a number it is an exponent, not a changed number
+  });
+
+  it("drops a superscript footnote marker after three letters, and page furniture anywhere else", () => {
+    expect(protect("књизи¹")).toBe("књизи"); // eSpeak would read "knjizi jedan"
+    expect(protect("књизи² и ³")).toBe("књизи и");
+    expect(protect("м²")).toBe("м na kvadrat"); // one or two letters: a quantity, not a footnote
+    expect(protect("см²")).toBe("см na kvadrat");
+    expect(protect("10²")).toBe("10 na kvadrat");
+    expect(protect("10⁴")).toBe("10 na 4");
+    expect(protect("x¹²")).toBe("x na 12");
+    expect(protect("(x+1)²")).toBe("(x+1) na kvadrat"); // after a closing bracket
+    expect(protect("²")).toBe("");
+    expect(protect("10⁻³")).toBe("10 na minus 3"); // ⁻ directly before the digits is the sign
+    expect(protect("Cl⁻")).toBe("Cl minus"); // without digits it is a sign word
+    expect(protect("Na⁺")).toBe("Na plus");
+    expect(protect("H₂O")).toBe("H2O"); // subscripts unchanged
   });
 
   it("undresses numbers dressed as symbols, including the Roman-numeral characters", () => {
@@ -339,6 +376,52 @@ print(json.dumps({"latin": sorted(g.SERBIAN_LATIN), "cyrillic": sorted(g.SERBIAN
     expect(protect("Ⅷ")).toBe("VIII");
     expect(protect("ⅷ")).toBe("VIII");
     expect(protect("глава Ⅷ")).toBe("глава VIII");
+  });
+
+  it("drops a numeral character with no plain Roman-numeral form", () => {
+    expect(protect("ↀ")).toBe(""); // ↀ does not decompose: the phonemiser reads it as code-point digits
+    expect(protect("ↅ 5")).toBe("5");
+  });
+
+  it("joins a word the typesetter split at a line end with a soft hyphen", () => {
+    expect(protect("ку\u00ad\nћа")).toBe("кућа");
+    expect(protect("Schwei\u00ad \n  draht")).toBe("Schweidraht");
+    expect(protect("ку\u00ad\n\nћа")).toBe("ку ћа"); // a blank line is a break, not a split word
+    expect(protect("ку\u00ad ћа")).toBe("ку ћа"); // a space, not a line end
+    expect(protect("Schwei\u00addraht")).toBe("Schweidraht"); // no line end: it only disappears
+  });
+
+  it("turns a digit outside ASCII into its value", () => {
+    expect(protect("٣ ٥ година")).toBe("3 5 година");
+    expect(protect("１２")).toBe("12");
+  });
+
+  it("reads the modifier letters that are apostrophes and drops the rest", () => {
+    expect(protect("donʼt")).toBe("don't"); // U+02BC: the phonemiser refuses it as written
+    expect(protect("Hawaiʻi")).toBe("Hawai'i"); // the ʻokina
+    expect(protect("dʹ ʺ ˊ ˆ ˇ")).toBe("d"); // read as code-point digits, or refused like ˈ ˌ ː
+    expect(protect("xⁿy")).toBe("xny"); // a modifier letter with a plain letter under it stays
+  });
+
+  it("keeps case through the mappings it gained", () => {
+    // An uppercase letter only its lowercase tables is capitalised like the Cyrillic branch
+    // does; the key is pinned inside the case and removed again.
+    const r = guard(
+      `import sr_styletts2.text_guard as g
+g.LATIN_BY_SPELLING["å"] = "aa"
+out = g.protect("Åland")
+del g.LATIN_BY_SPELLING["å"]
+print(json.dumps({"out": out}))`,
+      {},
+    );
+    expect(r.out).toBe("Aaland");
+    // Both digraph blocks: U+01C4–U+01C6 and the one Serbian and Croatian typography uses,
+    // U+01F1–U+01F3 — U+01F1 took the compatibility path and came out "DZ", letter names
+    expect(protect("Ǳив џ")).toBe("Džив џ");
+    expect(protect("dioǳ")).toBe("diodž");
+    // ß never begins a word, so a capital ẞ appears only in a word written in capitals
+    expect(protect("STRAẞE")).toBe("STRASSE");
+    expect(protect("Straẞe")).toBe("Strasse");
   });
 
   it("says the signs a Serbian reader names aloud", () => {
@@ -389,6 +472,107 @@ print(json.dumps({"latin": sorted(g.SERBIAN_LATIN), "cyrillic": sorted(g.SERBIAN
   it("collapses whitespace runs into one space with none at either end", () => {
     expect(protect("a\nb")).toBe("a b"); // control whitespace is still whitespace
     expect(protect("  Здраво   свете  ")).toBe("Здраво свете");
+  });
+});
+
+describe("text_guard.rewrite_tokens", () => {
+  const tokens = (text: string): unknown =>
+    guard(`print(json.dumps({"out": rewrite_tokens(data["text"])}))`, { text }).out;
+
+  it("says where every token of the protected text came from", () => {
+    expect(tokens("Било је 25°C у подне.")).toEqual([
+      ["Било", [0]],
+      ["је", [1]],
+      ["25", [2]],
+      ["stepeni", [2]],
+      ["Celzijusa", [2]],
+      ["у", [3]],
+      ["подне.", [4]],
+    ]);
+    expect(tokens("Imao je 1½ kg šećera.")).toEqual([
+      ["Imao", [0]],
+      ["je", [1]],
+      ["1", [2]],
+      ["i", [2]],
+      ["po", [2]],
+      ["kg", [3]],
+      ["šećera.", [4]],
+    ]);
+    expect(tokens("😀 ауто")).toEqual([["ауто", [1]]]); // a dropped token is in no list
+    expect(tokens("ку\u00ad\nћа")).toEqual([["кућа", [0, 1]]]); // C5 joins the two halves
+    expect(tokens("Књига  је\nна столу.")).toEqual([
+      ["Књига", [0]],
+      ["је", [1]],
+      ["на", [2]],
+      ["столу.", [3]],
+    ]);
+    expect(tokens("°C")).toEqual([["stepeni", [0]], ["Celzijusa", [0]]]);
+    expect(tokens("😀😀")).toEqual([]); // everything dropped
+    // * is punctuation the pass-through keeps: the chunk's silence is speakable's letter and
+    // digit check, not the rewrite's
+    expect(tokens("* * *")).toEqual([["*", [0]], ["*", [1]], ["*", [2]]]);
+  });
+
+  it("protect is exactly the join of the tokens, over the file's other inputs", () => {
+    const texts = [
+      "АБВ абв Ѕѕ ABC abc Čč Ćć Dždž Đđ Šš Žž 12,5% € 3 + 4 — крв.",
+      "−5 − 3",
+      "5−3",
+      "25°C",
+      "1½ kg",
+      "1 ½ kg",
+      "¾",
+      "ↅ 5",
+      "глава Ⅷ",
+      "⒈",
+      "м²",
+      "књизи² и ³",
+      "10⁻³",
+      "Cl⁻",
+      "Na⁺",
+      "H₂O",
+      "donʼt",
+      "Hawaiʻi",
+      "dʹ ʺ ˊ ˆ ˇ",
+      "xⁿy",
+      "Ǳив џ",
+      "STRAẞE",
+      "Straẞe",
+      "ку\u00adћа",
+      "ку\u00ad\nћа",
+      "ку\u00ad\n\nћа",
+      "Schwei\u00ad \n  draht",
+      "٣ ٥ година",
+      "１２",
+      "Øßæðþłǈŋħ",
+      "Ω",
+      "中文",
+      "😀 ауто",
+      "* * *",
+      "™®♥★✓•▪",
+      "a\ue000b",
+      "l̩",
+      "а\u200bб",
+      "\ufeffа",
+      "а\u202eб",
+      "∞√→",
+      "a\nb",
+      "  Здраво   свете  ",
+      "[Прво.] Друго.",
+      "„Не знам.“ Он",
+      "Прво. ½ л. Ставка ⒈ Друго.",
+    ];
+    const r = guard(
+      `out = {}
+for text in data["texts"]:
+    tokens = rewrite_tokens(text)
+    out[text] = [" ".join(t for t, _ in tokens), protect(text)]
+print(json.dumps(out))`,
+      { texts },
+    ) as Record<string, [string, string]>;
+    for (const [text, [joined, protected_]] of Object.entries(r)) {
+      expect(joined, text).toBe(protected_);
+    }
   });
 });
 
@@ -446,13 +630,26 @@ print(json.dumps({"rewritten": rewritten}))
     expect(notice("ﬁlm је добар.")).toBe("ﬁ→fi");
     expect(notice("2×3")).toBe("×→puta");
     expect(notice("25 km²")).toBe("²→na kvadrat");
+    expect(notice("књизи¹")).toBe("¹ dropped");
+    expect(notice("књизи² и ³")).toBe("² dropped, ³ dropped");
+    expect(notice("10⁴")).toBe("⁴→na 4");
+    expect(notice("10⁻³")).toBe("⁻→na minus, ³→3");
+    expect(notice("(²")).toBe("² dropped");
     expect(notice("ку\u00adћа")).toBe("SOFT HYPHEN dropped"); // a character that does not print is named
+    expect(notice("ку\u00ad\nћа")).toBe("SOFT HYPHEN dropped"); // the join is named too
     expect(notice("1½ kg")).toBe("½→i po");
     expect(notice("2 ¼ шоље")).toBe("¼→i jedna četvrtina");
     expect(notice("ⅷ")).toBe("ⅷ→VIII");
     expect(notice("⑴")).toBe("⑴→(1)");
-    expect(notice("10¹")).toBe("¹ dropped");
+    expect(notice("ↀ")).toBe("ↀ dropped");
+    expect(notice("٣ ٥")).toBe("٣→3, ٥→5");
+    expect(notice("donʼt")).toBe("ʼ→'");
+    expect(notice("dʹ ʺ ˊ ˆ ˇ")).toBe("ʹ dropped, ʺ dropped, ˆ dropped, ˇ dropped, ˊ dropped");
+    expect(notice("Ǳив")).toBe("Ǳ→Dž");
+    expect(notice("STRAẞE")).toBe("ẞ→SS");
+    expect(notice("10¹")).toBe("¹→na 1");
     expect(notice("5−3")).toBe("− → minus");
+    expect(notice("−5 − 3")).toBe("− → - and minus"); // both uses, the hyphen first
     expect(notice("Нешта чисто.")).toBe("");
   });
 
@@ -515,6 +712,28 @@ except RuntimeError as exc:
       "the Serbian voice cannot speak sentence 1 of 1: “Prva. Druga.” (RuntimeError: espeak refused the whole chunk)",
     );
   });
+
+  it("names a sentence as written only where the rewrite left every sentence alone", () => {
+    // read refuses any value containing the substring (as it stands in the chunk); equal counts
+    // with rewritten sentences must not name the page's sentence
+    const failure = (text: string, refused: string) =>
+      guard(`
+def selectively(value):
+    if ${JSON.stringify(refused)} in value:
+        raise ValueError("Unhandled eSpeak phone 'ç'")
+    return ["p"], value
+try:
+    speakable(data["text"], selectively)
+    print(json.dumps({}))
+except RuntimeError as exc:
+    print(json.dumps({"sentence": exc.sentence, "position": exc.position, "total": exc.total, "more": exc.more}))
+`, { text });
+    const r = failure("Прво. ½ л. Ставка ⒈ Друго.", "pola");
+    expect(r.sentence).toBe("Прво. pola л."); // the guarded sentence: "Прво." holds neither ½ nor л
+    expect([r.position, r.total, r.more]).toEqual([1, 3, 0]);
+    expect(failure("Прво. ½ л. Ставка ⒈ Друго.", "Друго").sentence).toBe("Друго."); // guarded too
+    expect(failure("Прво. Друго. Треће.", "Друго").sentence).toBe("Друго."); // unchanged: as written
+  });
 });
 
 describe("text_guard.split_sentences", () => {
@@ -542,6 +761,8 @@ describe("text_guard.split_sentences", () => {
       guard(`print(json.dumps({"out": split_sentences(data["text"])}))`, { text }).out;
     expect(split("„Не знам.“ Он")).toEqual(["„Не знам.“", " Он"]);
     expect(split("Не знам… Он")).toEqual(["Не знам…", " Он"]);
+    expect(split("[Прво.] Друго.")).toEqual(["[Прво.]", " Друго."]); // a square bracket closes too
+    expect(split("[Прво.} Друго.")).toEqual(["[Прво.}", " Друго."]); // a curly one as well
     // A terminator glued to what follows separates nothing
     expect(split("Не знам…Он иде.")).toEqual(["Не знам…Он иде."]);
   });
@@ -577,9 +798,29 @@ if (!g2pReady) {
   console.log("skipping the Serbian text-guard cases against the real phonemiser: the main Python environment (espeakng-loader, num2words) is not built");
 }
 
+interface HazardOutcome {
+  refused: boolean;
+  spokenAsWritten: string | null;
+  spoken: string | null;
+  pieces: boolean;
+  error: string | null;
+}
+
+// One interface for the whole program's output — the pieces are the phonemiser's phones string
+// where read answered and [] where speakable returned silence.
+interface GuardRun {
+  refuses: Record<string, boolean>;
+  pieces: Record<string, boolean>;
+  spoken: Record<string, string>;
+  notice: Record<string, string>;
+  star: [string[], string, string, boolean];
+  bothScripts: [[string, string, string], [string, string, string]];
+  hazards: Record<string, HazardOutcome>;
+}
+
 // One SerbianG2P for the whole file: the guard's read is exactly what the narrator's wraps —
 // phonemes and the text the voice will speak, both from the vendored phonemiser.
-function guard(input: Record<string, unknown>): Record<string, unknown> {
+function guard(input: { refusing: string[]; spokenCases: string[]; hazards: string[] }): GuardRun {
   const program = `
 import json, sys
 sys.path.insert(0, ${JSON.stringify(scriptPath(""))})
@@ -611,13 +852,32 @@ for text in data["refusing"] + data["spokenCases"]:
     out["notice"][text] = notice
 before = len(calls)
 out["star"] = list(speakable("* * *", read)) + [len(calls) == before]
-out["cyrl"] = g2p.phonemize_transcript("Књига је на столу.", {})
-out["latn"] = g2p.phonemize_transcript("Knjiga je na stolu.", {})
+# Both scripts through speakable — a corruption of clean text in the rewrite fails here.
+out["bothScripts"] = [
+    list(speakable("Књига је на столу.", read)),
+    list(speakable("Knjiga je na stolu.", read)),
+]
+# The measured hazards: what the phonemiser does with the text as written, and what the guard
+# makes of it.
+out["hazards"] = {}
+for text in data["hazards"]:
+    entry = {"refused": refuses(text), "spokenAsWritten": None, "spoken": None, "pieces": False, "error": None}
+    try:
+        entry["spokenAsWritten"] = g2p.spoken_text(text)
+    except Exception:
+        pass
+    try:
+        pieces, said, notice = speakable(text, read)
+        entry["spoken"] = said
+        entry["pieces"] = bool(pieces)
+    except Exception as exc:
+        entry["error"] = f"{type(exc).__name__}: {exc}"
+    out["hazards"][text] = entry
 print(json.dumps(out))
 `;
   const run = spawnSync(python, ["-c", program], { input: JSON.stringify(input), encoding: "utf-8" });
   if (run.status !== 0) throw new Error(run.stderr);
-  return JSON.parse(run.stdout) as Record<string, unknown>;
+  return JSON.parse(run.stdout) as GuardRun;
 }
 
 describe.skipIf(!g2pReady)("text_guard against the real phonemiser", () => {
@@ -625,14 +885,15 @@ describe.skipIf(!g2pReady)("text_guard against the real phonemiser", () => {
   // guarded too — an empty record stands in where the environment is absent and no it() runs.
   const refusing = ["−5 °C.", "½ kg брашна", "¼ шоље", "⅓ литра", "±5 метара", "≈ 5", "a ≠ b", "ß", "5−3"];
   const spokenCases = ["25°C", "2×3", "10÷2", "1½ kg", "№5", "глава Ⅷ", "ﬁlm је добар.", "😀 ауто", "Краљиць"];
+  const hazards = ["donʼt", "10⁻³", "٣ године", "Ǳив", "Na⁺", "ку\u00ad\nћа"];
   const r = g2pReady
-    ? guard({ refusing, spokenCases })
-    : ({} as Record<string, unknown>);
+    ? guard({ refusing, spokenCases, hazards })
+    : ({} as GuardRun);
 
   it("is refused by the phonemiser as written, and speaks after the guard", () => {
     for (const text of refusing) {
-      expect(r.refuses?.[text as keyof typeof r.refuses], text).toBe(true);
-      expect(r.pieces?.[text as keyof typeof r.pieces], text).toBe(true);
+      expect(r.refuses[text], text).toBe(true);
+      expect(r.pieces[text], text).toBe(true);
     }
   });
 
@@ -687,8 +948,27 @@ describe.skipIf(!g2pReady)("text_guard against the real phonemiser", () => {
   });
 
   it("still gives both Serbian scripts identical phonemes for a clean sentence", () => {
-    expect(r.cyrl).toBe(r.latn);
-    expect(r.cyrl).not.toBe("");
+    const [cyrl, latn] = r.bothScripts;
+    expect(cyrl[0], "the pieces").toEqual(latn[0]);
+    expect(cyrl[0].length, "the pieces are not empty").toBeGreaterThan(0);
+    expect(cyrl[2], "the Cyrillic notice").toBe("");
+    expect(latn[2], "the Latin notice").toBe("");
+  });
+
+  it("fixes the measured hazards: refused, silent or letter-named as written, spoken after the guard", () => {
+    const h = r.hazards;
+    expect(h["donʼt"]?.refused, "the typographic apostrophe is refused as written").toBe(true);
+    expect(h["donʼt"]?.spoken, "an apostrophe after the guard").toBe("don't");
+    expect(h["10⁻³"]?.spokenAsWritten, "the exponent had no phones").not.toBe(h["10⁻³"]?.spoken);
+    expect(h["10⁻³"]?.spoken, "a signed exponent after the guard").toBe("deset na minus tri");
+    expect(h["٣ године"]?.spokenAsWritten, "the digit was silent").not.toBe(h["٣ године"]?.spoken);
+    expect(h["٣ године"]?.spoken, "an Arabic digit after the guard").toBe("tri godine");
+    expect(h["Ǳив"]?.spokenAsWritten, "the digraph was letter names").not.toBe(h["Ǳив"]?.spoken);
+    expect(h["Ǳив"]?.spoken, "the Serbian digraph after the guard").toBe("Dživ");
+    expect(h["Na⁺"]?.refused, "eSpeak reads the sign as written").toBe(false);
+    expect(h["Na⁺"]?.spoken, "a sign word after the guard").toBe("Na plus");
+    expect(h["ку\u00ad\nћа"]?.spokenAsWritten, "two words as written").not.toBe(h["ку\u00ad\nћа"]?.spoken);
+    expect(h["ку\u00ad\nћа"]?.spoken, "a word split at a line end after the guard").toBe("kuća");
   });
 });
 ```
@@ -709,15 +989,24 @@ that runs it is scripts/synthesize_sr_tts.py; see README.md for what was vendore
 """The protective layer in front of the phonemiser — and the honest failure when it is not enough.
 
 eSpeak's Serbian voice both reads what it should refuse (an emoji is named aloud, a ligature is
-spelled as its Unicode name, `²` becomes "two") and refuses what a reader could say (`½`, `±`,
-`ß` — `ValueError: Unhandled eSpeak phone …`). So the rewrite runs on **every** chunk, not only
-when a call raises: °C/°F are spelled out, fractions, superscripts and the signs a Serbian reader
+spelled as its Unicode name, a superscript becomes "two") and refuses what a reader could say
+(`½`, `±`, `ß`, the typographic apostrophe ʼ — `ValueError: Unhandled eSpeak phone …`), and on
+some things it is simply silent (٣, a lone №). So the rewrite runs on **every** chunk, not only
+when a call raises: °C/°F are spelled out, fractions, exponents and the signs a Serbian reader
 names aloud become their words, a typographic minus becomes the word or the hyphen, numbers
-dressed as symbols take their plain form, letters outside the two Serbian alphabets map by sound
-or spelling (or lose their marks), and what is neither a letter the tables claim nor something
-the voice already reads — emoji, pictographs, marks, format characters — is dropped. What changed
-is reported as a notice; when a sentence still cannot be spoken, Unspeakable fails the chapter
-naming it. Nothing is skipped silently.
+dressed as symbols and digits outside ASCII take their plain form, a word the typesetter split
+at a line end with a soft hyphen is joined, a superscript run is read as the footnote marker,
+the exponent or the furniture it is, letters outside the two Serbian alphabets map by sound or
+spelling (or lose their marks), and what is neither a letter the tables claim nor something the
+voice already reads — emoji, pictographs, marks, format characters — is dropped. What changed is
+reported as a notice; when a sentence still cannot be spoken, Unspeakable fails the chapter
+naming it — as written where the rewrite left every sentence alone. Nothing is skipped silently.
+
+rewrite_tokens says where every token of the protected text came from: the narrator aligns word
+timings on those tokens — what the voice was given, word for word with the spoken text — and
+folds their times back onto the page's own (`page_words` in timings.py), so a word the rules
+inserted belongs to the token that carries it and a token the rules dropped whole counts for
+nothing.
 
 Standard library only, so it is testable with any python3. `read` is the narrator's callable:
 value -> (phoneme pieces, the text the voice will speak).
@@ -736,18 +1025,29 @@ CYRILLIC_BY_SOUND = {
     "й": "ј", "ы": "и", "э": "е", "ё": "јо", "ю": "ју", "я": "ја", "щ": "шт", "ъ": "", "ь": "",
     "є": "је", "і": "и", "ї": "ји", "ґ": "г", "ў": "у", "ѓ": "ђ", "ќ": "ћ", "ѣ": "е", "ѳ": "ф", "ѵ": "и",
 }
+# The two modifier letters that are apostrophes: U+02BC is what many fonts produce for '
+# (donʼt) and U+02BB is the ʻokina (Hawaiʻi) — the phonemiser refuses both as written.
+_MODIFIER_APOSTROPHE = {"ʼ": "'", "ʻ": "'"}
 # Latin letters a Serbian page can pick up from a name or a quotation, by their nearest Serbian
 # spelling. Both cases are spelled out, so case survives the mapping.
 LATIN_BY_SPELLING = {
-    "ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "ß": "ss", "ẞ": "ss", "æ": "ae", "Æ": "Ae",
+    "ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "ß": "ss", "æ": "ae", "Æ": "Ae",
     "œ": "oe", "Œ": "Oe", "ð": "d", "Ð": "D", "þ": "t", "Þ": "T", "ı": "i", "ŋ": "n", "Ŋ": "N",
     "ħ": "h", "Ħ": "H", "ǆ": "dž", "Ǆ": "Dž", "ǅ": "Dž", "ǉ": "lj", "Ǉ": "Lj", "ǈ": "Lj",
     "ǌ": "nj", "Ǌ": "Nj", "ǋ": "Nj",
+    # Both digraph blocks — U+01C4–U+01C6 and the one Serbian and Croatian typography actually
+    # uses, U+01F1–U+01F3 (U+01F2 reaches "Dž" through its compatibility form, but U+01F1 took
+    # that path to "DZ", which eSpeak reads as the letter names "de ze").
+    "ǳ": "dž", "Ǳ": "Dž",
+    # ẞ is not here: it doubles by its neighbours — SS in a word written in capitals, ss
+    # otherwise — decided in _guarded where the text is at hand.
 }
 # °C / °F — and the single-codepoint signs — are spelled out; a lone ° stays, eSpeak reads it
 # "stepen".
 _DEGREES = re.compile(r"°\s*([CFcf])(?![A-Za-z0-9])|℃|℉")
 _DEGREE_WORDS = {"c": "stepeni Celzijusa", "f": "stepeni Farenhajta"}
+# The line end a soft hyphen may sit at: spaces or tabs, one newline, spaces or tabs.
+_LINE_END = re.compile(r"[ \t]*\n[ \t]*")
 # Vulgar fractions eSpeak refuses, by the words a Serbian reader says. ↉ has none: dropped.
 _FRACTION_WORDS = {
     "½": "pola", "¼": "jedna četvrtina", "¾": "tri četvrtine", "⅓": "jedna trećina",
@@ -758,16 +1058,21 @@ _FRACTION_WORDS = {
 }
 _DROPPED_FRACTION = "↉"
 _SUPERSCRIPT_WORDS = {"²": "na kvadrat", "³": "na kub"}
-_SUPERSCRIPT_DIGITS = set("⁰¹⁴⁵⁶⁷⁸⁹")
+# The superscript digits' plain values. A run of them is a footnote marker after three or more
+# letters (lib/normalizer.ts strips no superscript, so књига² reached the voice as "knjiga na
+# kvadrat" and књига¹ as "knjiga jedan" — both measured), an exponent in a quantity — after a
+# digit, after one or two letters (м², см², km²) or after a closing bracket — and page
+# furniture anywhere else, dropped.
+_SUPERSCRIPT_VALUE = {ch: str(value) for value, ch in enumerate("⁰¹²³⁴⁵⁶⁷⁸⁹")}
 _SUBSCRIPT_DIGITS = set("₀₁₂₃₄₅₆₇₈₉")
-# Signs a Serbian reader names aloud — eSpeak refuses some (±, ≈, ≠) and goes silent on №.
+# Signs a Serbian reader names aloud — eSpeak refuses some (±, ≈, ≠, and a lone ⁻) and goes
+# silent on №; ⁺ and ⁼ it reads correctly, but the old guard dropped all three.
 _SIGN_WORDS = {
     "№": "broj", "§": "paragraf", "©": "autorska prava", "×": "puta", "÷": "podeljeno",
     "±": "plus minus", "≈": "približno", "≠": "nije jednako", "≤": "manje ili jednako",
-    "≥": "veće ili jednako",
+    "≥": "veće ili jednako", "⁻": "minus", "⁺": "plus", "⁼": "jednako",
 }
-_SENTENCE_TERMINATOR = re.compile(r"[.!?…]+[\"'”’«»›“)]*")
-_WHITESPACE_RUN = re.compile(r"\s+")
+_SENTENCE_TERMINATOR = re.compile(r"[.!?…]+[\"'”’«»›“)}\]]*")
 # The bullet is punctuation by category (Po), but the contract drops it: it is page furniture no
 # reader says, like the symbols around it in the drop rule.
 _DROPPED_PUNCTUATION = set("•")
@@ -815,11 +1120,15 @@ def _neighbour(text, index, step):
 
 def _plain_number(ch):
     """The plain form of a number dressed as a symbol: circled ①→1, parenthesised ⑴→(1),
-    full-stop ⒈→1., and the Roman-numeral characters as their capital letters (Ⅷ→VIII). None
-    for every other symbol — ½ is a fraction the fraction table claims first, Ⓐ is dropped."""
+    full-stop ⒈→1., and the Roman-numeral characters as their capital letters (Ⅷ→VIII) — but a
+    numeral character whose form is not Roman numerals only (ↀ does not decompose) has none:
+    None, so it falls through to the drop rule instead of reaching the phonemiser as itself,
+    which reads such characters as their code point's digits. None for every other symbol —
+    ½ is a fraction the fraction table claims first, Ⓐ is dropped."""
     category = unicodedata.category(ch)
     if category == "Nl":
-        return unicodedata.normalize("NFKC", ch).upper()
+        plain = unicodedata.normalize("NFKC", ch).upper()
+        return plain if plain and all(c in "IVXLCDM" for c in plain) else None
     if category == "No":
         plain = unicodedata.normalize("NFKC", ch)
         if plain and all(c in "0123456789()." for c in plain):
@@ -828,9 +1137,11 @@ def _plain_number(ch):
 
 
 def _resolve_letter(ch):
-    """A letter's replacement: the tables; else its compatibility form without its marks, every
-    resulting letter resolved again until it stops changing; None keeps the letter as written and
-    leaves it to the phonemiser (Ω, 中文)."""
+    """A letter's replacement: the apostrophes, then the tables; else its compatibility form
+    without its marks, every resulting letter resolved again until it stops changing; None keeps
+    the letter as written and leaves it to the phonemiser (Ω, 中文)."""
+    if ch in _MODIFIER_APOSTROPHE:
+        return _MODIFIER_APOSTROPHE[ch]
     if ch in CYRILLIC_BY_SOUND:
         return CYRILLIC_BY_SOUND[ch]
     if ch in LATIN_BY_SPELLING:
@@ -840,7 +1151,10 @@ def _resolve_letter(ch):
         mapped = CYRILLIC_BY_SOUND[lower]
         return mapped.capitalize() if ch.isupper() else mapped
     if lower in LATIN_BY_SPELLING:
-        return LATIN_BY_SPELLING[lower]
+        mapped = LATIN_BY_SPELLING[lower]
+        # An uppercase letter whose lowercase is tabled but which is not itself a key keeps its
+        # case, like the Cyrillic branch above.
+        return mapped.capitalize() if ch.isupper() or ch.istitle() else mapped
     stripped = "".join(
         c for c in unicodedata.normalize("NFD", unicodedata.normalize("NFKC", ch))
         if unicodedata.category(c) != "Mn"
@@ -875,12 +1189,37 @@ def _notice_item(ch, replacement):
 
 
 def _guarded(text):
-    """(the protected text, what the notice reports) — the contract's rules, in this order."""
+    """(the protected tokens with the written tokens each was made from, the notice's report).
+
+    The contract's rules, in this order. Every rule emits through the local `emit`, which
+    records beside the text the written token (`text.split()` numbering) the emitted characters
+    came from — so a word the rules insert belongs to the token that carries its mark.
+    """
     text = unicodedata.normalize("NFC", text)
-    out = []
-    changes = {}  # character -> notice item; the first occurrence of a character wins
+    # text.split()'s token index per character position, None on whitespace — precomputed once.
+    owner_of = []
+    token = -1
+    at_space = True
+    for ch in text:
+        if ch.isspace():
+            owner_of.append(None)
+            at_space = True
+        else:
+            if at_space:
+                token += 1
+                at_space = False
+            owner_of.append(token)
+    out = []  # the pieces of the protected text
+    owners = []  # per piece: the written token its characters came from, None for whitespace
+
+    def emit(value, start, end):
+        """Append value; its owner is the first written token with a character in the range."""
+        out.append(value)
+        owners.append(next((o for o in owner_of[start:end] if o is not None), None))
+
+    changes = {}  # text -> notice item; the first occurrence wins, a superscript run reports whole
     spelled = False  # a °C/°F sign was spelled out — reported first, by name
-    minus = None  # "-" or "minus" — reported last, by name
+    minus_uses = set()  # how − was rewritten — "-" and/or "minus"; both are kept and reported
     i = 0
     while i < len(text):
         ch = text[i]
@@ -888,19 +1227,38 @@ def _guarded(text):
         if degree:
             letter = degree.group(1) or ("f" if degree.group(0) == "℉" else "c")
             words = _DEGREE_WORDS[letter.lower()]
-            out.append(_spaced(words, text, degree.start(), degree.end()))
+            emit(_spaced(words, text, degree.start(), degree.end()), degree.start(), degree.end())
             spelled = True
             i = degree.end()
+            continue
+        if ch == "\u00ad":
+            # A soft hyphen a letter precedes and a line end follows is where the typesetter
+            # split a word — lib/normalizer.ts rejoins the ASCII hyphen only, so the halves
+            # would reach the voice as two words ("ku ća", measured). The hyphen and that line
+            # break go together and emit nothing; anywhere else it only disappears.
+            tail = _LINE_END.match(text, i + 1)
+            if (
+                i > 0
+                and text[i - 1].isalpha()
+                and tail is not None
+                and tail.end() < len(text)
+                and text[tail.end()].isalpha()
+            ):
+                changes.setdefault(ch, _notice_item(ch, ""))
+                i = tail.end()
+                continue
+            changes.setdefault(ch, _notice_item(ch, ""))
+            i += 1
             continue
         if ch == "−":
             before = _neighbour(text, i, -1)
             after = _neighbour(text, i, 1)
             if before is not None and before.isdecimal() and after is not None and after.isdecimal():
-                out.append(_spaced("minus", text, i, i + 1))
-                minus = "minus"
+                emit(_spaced("minus", text, i, i + 1), i, i + 1)
+                minus_uses.add("minus")
             else:
-                out.append("-")
-                minus = "-"
+                emit("-", i, i + 1)
+                minus_uses.add("-")
             i += 1
             continue
         if ch in _FRACTION_WORDS or ch == _DROPPED_FRACTION:
@@ -912,53 +1270,102 @@ def _guarded(text):
                 if whole is not None and whole.isdecimal():
                     # Half a unit after a whole number is "po", not "pola"; "i" connects them.
                     words = "i po" if ch == "½" else f"i {words}"
-                out.append(_spaced(words, text, i, i + 1))
+                emit(_spaced(words, text, i, i + 1), i, i + 1)
                 changes.setdefault(ch, _notice_item(ch, words))
             i += 1
             continue
-        if ch in _SUPERSCRIPT_WORDS:
-            out.append(_spaced(_SUPERSCRIPT_WORDS[ch], text, i, i + 1))
-            changes.setdefault(ch, _notice_item(ch, _SUPERSCRIPT_WORDS[ch]))
-            i += 1
+        if ch in _SUPERSCRIPT_VALUE or (
+            ch == "⁻" and i + 1 < len(text) and text[i + 1] in _SUPERSCRIPT_VALUE
+        ):
+            # A run of superscript digits, signed by ⁻ when one stands directly before it. After
+            # three or more letters it is a footnote marker; in a quantity an exponent; anywhere
+            # else page furniture. All three measured (see _SUPERSCRIPT_VALUE above).
+            start = i
+            first = i + 1 if ch == "⁻" else i
+            end = first
+            while end < len(text) and text[end] in _SUPERSCRIPT_VALUE:
+                end += 1
+            letters = 0
+            j = start - 1
+            while j >= 0 and unicodedata.category(text[j])[0] == "L":
+                letters += 1
+                j -= 1
+            before = text[start - 1] if start > 0 else None
+            if before is not None and (
+                before.isdecimal()
+                or (before.isalpha() and letters < 3)
+                or before in ")]}"
+            ):
+                digits = text[first:end]
+                values = "".join(_SUPERSCRIPT_VALUE[d] for d in digits)
+                if ch == "⁻":
+                    # One item for the run, the sign's words first: "⁻→na minus, ³→3".
+                    words = f"na minus {values}"
+                    changes.setdefault(ch, ", ".join(
+                        [_notice_item(ch, "na minus")]
+                        + [_notice_item(d, _SUPERSCRIPT_VALUE[d]) for d in digits]
+                    ))
+                else:
+                    words = _SUPERSCRIPT_WORDS.get(digits, f"na {values}")
+                    changes.setdefault(digits, ", ".join(_notice_item(d, words) for d in digits))
+                # _spaced would glue the words to a closing bracket; the exponent is its own
+                # quantity — "(x+1) na kvadrat", not "(x+1)na kvadrat".
+                prefix = " " if start > 0 and not text[start - 1].isspace() else ""
+                suffix = " " if end < len(text) and _needs_space(text[end]) else ""
+                emit(f"{prefix}{words}{suffix}", start, end)
+                i = end
+                continue
+            # A footnote marker or page furniture: dropped and named, one item for the run.
+            changes.setdefault(text[start:end], ", ".join(
+                _notice_item(c, "") for c in text[start:end]))
+            i = end
             continue
         if ch in _SUBSCRIPT_DIGITS:
             plain = unicodedata.normalize("NFKC", ch)
-            out.append(plain)
+            emit(plain, i, i + 1)
             changes.setdefault(ch, _notice_item(ch, plain))
-            i += 1
-            continue
-        if ch in _SUPERSCRIPT_DIGITS:
-            before = text[i - 1] if i > 0 else None
-            if before is not None and unicodedata.category(before)[0] == "L":
-                plain = unicodedata.normalize("NFKC", ch)
-                out.append(plain)
-                changes.setdefault(ch, _notice_item(ch, plain))
-            else:
-                # Glued to a number it would change the number: dropped.
-                changes.setdefault(ch, _notice_item(ch, ""))
             i += 1
             continue
         plain = _plain_number(ch)
         if plain is not None:
-            out.append(plain)
+            emit(plain, i, i + 1)
+            changes.setdefault(ch, _notice_item(ch, plain))
+            i += 1
+            continue
+        if unicodedata.category(ch) == "Nd" and ch not in "0123456789":
+            # A digit outside ASCII: the phonemiser is silent on every one of them (٣, ٥, ५, ５,
+            # ๑ all measured — the number just vanishes), so it becomes its value.
+            plain = str(unicodedata.decimal(ch))
+            emit(plain, i, i + 1)
             changes.setdefault(ch, _notice_item(ch, plain))
             i += 1
             continue
         if ch in _SIGN_WORDS:
-            out.append(_spaced(_SIGN_WORDS[ch], text, i, i + 1))
+            emit(_spaced(_SIGN_WORDS[ch], text, i, i + 1), i, i + 1)
             changes.setdefault(ch, _notice_item(ch, _SIGN_WORDS[ch]))
             i += 1
             continue
         if ch.lower() in SERBIAN_CYRILLIC or ch.lower() in SERBIAN_LATIN:
-            out.append(ch)  # Serbian letters of both scripts stay (ѕ reaches _resolve_letter and
-            i += 1          # stays there too — the phonemiser voices it as its own dz phone)
+            emit(ch, i, i + 1)  # Serbian letters of both scripts stay (ѕ reaches _resolve_letter
+            i += 1              # and stays there too — the phonemiser voices it as its own dz phone)
             continue
         if unicodedata.category(ch)[0] == "L":
-            mapped = _resolve_letter(ch)
-            if mapped is None:
-                out.append(ch)  # a letter no table claims after the strip: the phonemiser decides
+            if ch == "ẞ":
+                # ß never begins a word, so a capital ẞ appears only in a word written in
+                # capitals, where the letter doubles: SS between capitals, ss otherwise.
+                mapped = "SS" if i > 0 and text[i - 1].isupper() else "ss"
             else:
-                out.append(mapped)
+                mapped = _resolve_letter(ch)
+            if mapped is None:
+                if unicodedata.category(ch) == "Lm":
+                    # A modifier letter no table claims: the phonemiser reads it as its code
+                    # point's digits (ʹ ʺ ˆ measured) or refuses it outright (ʼ did, and the
+                    # IPA marks ˈ ˌ ː) — dropped, like the marks it sits beside.
+                    changes.setdefault(ch, _notice_item(ch, ""))
+                else:
+                    emit(ch, i, i + 1)  # a letter no table claims after the strip: phonemiser decides
+            else:
+                emit(mapped, i, i + 1)
                 changes.setdefault(ch, _notice_item(ch, mapped))
             i += 1
             continue
@@ -968,24 +1375,45 @@ def _guarded(text):
             i += 1
             continue
         if category[0] in ("P", "Z") or category in ("Sc", "Nd") or ch in ("+", "=", "°") or ch.isspace():
-            out.append(ch)  # the model's number normaliser and eSpeak's prosody read these
+            emit(ch, i, i + 1)  # the model's number normaliser and eSpeak's prosody read these
             i += 1
             continue
         changes.setdefault(ch, _notice_item(ch, ""))  # dropped: named in the notice, gone from the text
         i += 1
-    joined = "".join(out)
-    return _WHITESPACE_RUN.sub(" ", joined).strip(), (spelled, minus, changes)
+    # Walk the pieces and their owners together: whitespace runs collapse to one space with none
+    # at either end — the same result the regex gave — and the characters cut into tokens at the
+    # spaces, each token's sources the sorted indexes of the written tokens it was made from.
+    tokens = []
+    chars = None
+    sources = None
+    for value, owner in zip(out, owners):
+        for c in value:
+            if c.isspace():
+                if chars is not None:
+                    tokens.append(("".join(chars), sorted(set(sources))))
+                    chars = sources = None
+            else:
+                if chars is None:
+                    chars, sources = [], []
+                chars.append(c)
+                if owner is not None:
+                    sources.append(owner)
+    if chars is not None:
+        tokens.append(("".join(chars), sorted(set(sources))))
+    return tokens, (spelled, changes, minus_uses)
 
 
-def _notice(spelled, minus, changes):
+def _notice(spelled, changes, minus_uses):
     """The notice speakable reports: the degree words first, every other change once by code
-    point, the minus by name last — "" when protect changed no character."""
+    point, the minus by name last — "" when protect changed no character. Both uses of − are
+    kept, the hyphen first ("− → - and minus"); a superscript run reports as one item, so a
+    signed exponent names its sign before its digits."""
     items = []
     if spelled:
         items.append("°C/°F spelled out")
-    items.extend(changes[ch] for ch in sorted(changes, key=ord))
-    if minus:
-        items.append(f"− → {minus}")
+    items.extend(changes[ch] for ch in sorted(changes, key=lambda k: ord(k[0])))
+    if minus_uses:
+        items.append("− → " + " and ".join(use for use in ("-", "minus") if use in minus_uses))
     return ", ".join(items)
 
 
@@ -997,8 +1425,19 @@ def protect(text):
     the number normaliser reads — and everything else dropped. Whitespace runs become one space,
     with none at either end.
     """
-    guarded, _ = _guarded(text)
-    return guarded
+    return " ".join(token for token, _ in _guarded(text)[0])
+
+
+def rewrite_tokens(text):
+    """The tokens of protect(text), each with the indexes — as text.split() numbers them — of
+    the written tokens whose characters it was made from, including characters the rules
+    inserted on their behalf ("stepeni Celzijusa" belongs to the token carrying °C, "i po" to
+    the one carrying ½). A token made from two written tokens lists both; a written token
+    dropped whole (an emoji, a lone soft sign) appears in no list. The narrator aligns word
+    timings on these tokens — what the voice was given, word for word with the spoken text —
+    and folds their times back onto the page's own.
+    """
+    return _guarded(text)[0]
 
 
 def split_sentences(text):
@@ -1035,10 +1474,13 @@ def speakable(text, read):
     waiting for a failure would never rewrite. A chunk with neither letter nor digit is silence:
     read is not called and the pieces are empty. If read raises for the whole chunk, the guarded
     text is split into sentences and each is read on its own; the first one that still fails is
-    named — Unspeakable is what the chapter fails with.
+    named — as written where the rewrite left every sentence alone (equal counts alone lie:
+    "Прво. ½ л." splits three and three, but the guarded first sentence holds "pola") — else as
+    the guard made it. Unspeakable is what the chapter fails with.
     """
-    guarded, (spelled, minus, changes) = _guarded(text)
-    rewritten = _notice(spelled, minus, changes)
+    tokens, (spelled, changes, minus_uses) = _guarded(text)
+    guarded = " ".join(token for token, _ in tokens)
+    rewritten = _notice(spelled, changes, minus_uses)
     if not any(ch.isdigit() or unicodedata.category(ch)[0] == "L" for ch in guarded):
         return [], "", rewritten
     try:
@@ -1056,9 +1498,14 @@ def speakable(text, read):
         if failures:
             position, reason = failures[0]
             sentence = sentences[position - 1]
-            if len(written) == len(sentences):
-                # The rewrite did not regroup the sentences: name the one as written, so the
-                # reader finds it in the book.
+            if len(written) == len(sentences) and all(
+                protect(written_one) == " ".join(sentences[index].split())
+                for index, written_one in enumerate(written)
+            ):
+                # The rewrite left every sentence as it stands: name the one as written, so the
+                # reader finds it in the book. Equal counts alone are not enough — "Прво. ½ л."
+                # splits three and three, but the guarded first sentence holds "pola", which
+                # "Прво." does not.
                 sentence = written[position - 1]
             raise Unspeakable(sentence.strip(), position, len(sentences), reason, more=len(failures) - 1) from whole
         # The whole chunk failed but no sentence does on its own — name the chunk itself.
@@ -1086,6 +1533,13 @@ phoneme after it took its neighbour's time while every word still matched by sou
 pin that, the transliteration in `key_text` (the stub used to return its argument, so the case
 could not fail) and the whole-chunk measurement. The code below is the corrected one.
 
+**Extended in the narrator's fix wave, 2026-12-25.** The narrator aligns its words on the chunk's
+*rewritten* tokens — the text the voice was given — and `page_words(tokens, rewritten, words)`
+folds their times back onto the page's own tokens: a written token that two rewritten tokens came
+from takes the time from the first's start to the last's end, a token the rewrite dropped takes
+none, and the second half of a word the rewrite joined takes the whole word's. The code below
+carries it.
+
 StyleTTS2 predicts one duration (in frames) per phoneme token and builds the audio from them —
 600 samples per frame, no drift over a sentence. `timings.py` turns what the renderer answers
 about each piece into the `(phoneme, start sample, end sample)` triples
@@ -1100,7 +1554,8 @@ about each piece into the `(phoneme, start sample, end sample)` triples
 - Produces (later tasks): `Piece = namedtuple("Piece", "tokens durations samples start")` — what
   `serbian_tts.render` builds; `timed_pieces(pieces) -> [(phoneme, start_sample, end_sample)]` —
   what the narrator feeds `chunk_words`; `to_ipa(phonemes)`; `key_text(tokens, latinize)`;
-  `SAMPLES_PER_FRAME = 600`.
+  `SAMPLES_PER_FRAME = 600`; `page_words(tokens, rewritten, words)` — the fold onto the page's
+  own tokens, added in the narrator's fix wave.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1120,7 +1575,19 @@ function timings(): Record<string, unknown> {
   const program = `
 import json, sys
 sys.path.insert(0, ${JSON.stringify(scriptPath(""))})
-from sr_styletts2.timings import Piece, timed_pieces, to_ipa, key_text
+from sr_styletts2.timings import Piece, page_words, timed_pieces, to_ipa, key_text
+def word(start, end):
+    return {"text": "x", "after": " ", "startMs": start, "endMs": end}
+
+
+def page_words_fails():
+    try:
+        page_words(["a", "b"], [("a", [0]), ("b", [1])], [word(0, 1)])
+    except Exception as exc:
+        return f"{type(exc).__name__}: {exc}"
+    return "no error"
+
+
 first = Piece(tokens=["<bos>", "k", "ɲ", "<eos>"], durations=[2, 3, 4, 5], samples=14 * 600, start=0)
 second = Piece(tokens=["<bos>", "i", "ɡ", "<eos>"], durations=[2, 2, 2, 2], samples=8 * 600, start=14 * 600 + 4800)
 drift = Piece(tokens=["<bos>", "a", "<eos>"], durations=[2, 3, 5], samples=10 * 300, start=0)
@@ -1138,6 +1605,19 @@ print(json.dumps({
     "ragged": timed_pieces([first, ragged]),
     "silent": timed_pieces([first, silent]),
     "nothing": timed_pieces([]),
+    "page": page_words(
+        ["Imao", "je", "1½", "kg", "šećera."],
+        [("Imao", [0]), ("je", [1]), ("1", [2]), ("i", [2]), ("po", [2]), ("kg", [3]), ("šećera.", [4])],
+        [word(0, 100), word(200, 250), word(350, 400), word(450, 500), word(550, 750), word(850, 950), word(1050, 1200)],
+    ),
+    "dropped": page_words(
+        ["Реч", "ь", "и", "ß."],
+        [("Реч", [0]), ("и", [2]), ("ss.", [3])],
+        [word(0, 500), word(600, 700), word(800, 1500)],
+    ),
+    "joined": page_words(["ку\u00ad", "ћа"], [("кућа", [0, 1])], [word(0, 900)]),
+    "unplaced": page_words(["a", "—", "b"], [("a", [0]), ("na", [1]), ("b", [2])], [word(0, 300), word(300, 300), word(400, 900)]),
+    "mismatch": str(page_words_fails()),
 }))
 `;
   const run = spawnSync("python3", ["-c", program], { encoding: "utf-8" });
@@ -1187,6 +1667,50 @@ describe("timings.timed_pieces", () => {
     expect(r.key).toBe("prva druga");
   });
 });
+
+describe("timings.page_words", () => {
+  const r = timings();
+
+  it("gives each written token the time of every rewritten word made from it", () => {
+    // "1½" was read as "jedan i po": its word runs from the first to the last of the three
+    expect(r.page).toEqual([
+      { text: "Imao", after: " ", startMs: 0, endMs: 100 },
+      { text: "je", after: " ", startMs: 200, endMs: 250 },
+      { text: "1½", after: " ", startMs: 350, endMs: 750 },
+      { text: "kg", after: " ", startMs: 850, endMs: 950 },
+      { text: "šećera.", after: "", startMs: 1050, endMs: 1200 },
+    ]);
+  });
+
+  it("lets a token the rewrite dropped whole sit at the end of the one before, taking no time", () => {
+    // ь reached no word — and counts against nothing, because the aligner never saw it
+    expect(r.dropped).toEqual([
+      { text: "Реч", after: " ", startMs: 0, endMs: 500 },
+      { text: "ь", after: " ", startMs: 500, endMs: 500 },
+      { text: "и", after: " ", startMs: 600, endMs: 700 },
+      { text: "ß.", after: "", startMs: 800, endMs: 1500 },
+    ]);
+  });
+
+  it("gives both halves of a word joined again the one word's time", () => {
+    expect(r.joined).toEqual([
+      { text: "ку\u00ad", after: " ", startMs: 0, endMs: 900 },
+      { text: "ћа", after: "", startMs: 0, endMs: 900 },
+    ]);
+  });
+
+  it("keeps an unplaced rewritten word where the aligner put it", () => {
+    expect(r.unplaced).toEqual([
+      { text: "a", after: " ", startMs: 0, endMs: 300 },
+      { text: "—", after: " ", startMs: 300, endMs: 300 },
+      { text: "b", after: "", startMs: 400, endMs: 900 },
+    ]);
+  });
+
+  it("refuses rewritten tokens and aligned words that do not line up", () => {
+    expect(r.mismatch).toBe("ValueError: 2 rewritten tokens for 1 aligned words");
+  });
+});
 ```
 
 - [ ] **Step 2: Run it and watch it fail**
@@ -1209,7 +1733,8 @@ StyleTTS2 predicts one duration (in frames) per phoneme token and builds the aud
 the frames are the clock: 600 samples per frame, measured with no drift over a sentence in the
 audition. timed_pieces turns what the renderer answered about each piece — its tokens, durations
 and sample count — into the (phoneme, start sample, end sample) triples scripts/phoneme_words.py
-aligns words against. Standard library only, so it is testable with any python3.
+aligns words against, and page_words carries the aligned words' times back onto the tokens the
+page shows. Standard library only, so it is testable with any python3.
 """
 
 from collections import namedtuple
@@ -1242,6 +1767,46 @@ def key_text(tokens, latinize):
     the words before the timings are written; this is only the alignment key.
     """
     return " ".join(latinize(token) for token in tokens)
+
+
+def page_words(tokens, rewritten, words):
+    """The chunk's own tokens, each carrying the time of the rewritten words made from it.
+
+    chunk_words (phoneme_words.py) answers one word per token of the *rewritten* text — what the
+    voice was given, word for word with the text it speaks — and `rewritten`
+    (text_guard.rewrite_tokens) says which written tokens each of them came from. A written
+    token's time runs from the start of its first word to the end of its last: "25°C" covers the
+    four words the voice says for it. A token the rewrite dropped whole sits at the end of the word
+    before it, taking no time, and never counts against the aligner's thresholds, which saw only
+    the rewritten tokens. tokens is the chunk's own `split()`, in order.
+    """
+    if len(rewritten) != len(words):
+        raise ValueError(f"{len(rewritten)} rewritten tokens for {len(words)} aligned words")
+    spans = {}
+    for word, (_token, sources) in zip(words, rewritten):
+        for source in sources:
+            start, end = spans.get(source, (word["startMs"], word["endMs"]))
+            spans[source] = min(start, word["startMs"]), max(end, word["endMs"])
+    page = []
+    previous_end = 0
+    for index, token in enumerate(tokens):
+        span = spans.get(index)
+        if span is None:
+            start = end = previous_end
+        elif index > 0 and spans.get(index - 1) == span:
+            # The second half of a word the rewrite joined: it takes the whole word's time, not
+            # what is left after the first half took it
+            start, end = span
+        else:
+            start, end = max(span[0], previous_end), max(span[1], previous_end)
+        page.append({
+            "text": token,
+            "after": " " if index < len(tokens) - 1 else "",
+            "startMs": start,
+            "endMs": end,
+        })
+        previous_end = end
+    return page
 
 
 def timed_pieces(pieces):
@@ -1791,6 +2356,12 @@ revision in both directions — the narrator reads one pinned commit, so a statu
 default branch would not see it — and checks file by file, because `snapshot_download` answers
 "cached" as soon as the snapshot folder exists.
 
+**Corrected 2026-12-25, at Task 8's review.** The label is `"Serbian voice"`, as the Bulgarian
+bundle's is `"Bulgarian voice"`. The notice reads "Narrating in Serbian needs the **<label>**
+models", and a label ending in "narrators" made that sentence stumble and repeat the unlocks
+sentence; the label names the thing and the unlocks sentence says what it holds. The test's pin
+followed.
+
 **Files:**
 - Modify: `scripts/models.py`
 - Test: `packages/server/src/lib/model-bundles.test.ts` (extend)
@@ -1960,16 +2531,35 @@ event on stdout (the server shows stdout events, and nothing on stderr is seen u
 fails); and the weights are resolved one by one in `weight_dir` before the model is built, so a
 missing bundle fails with its own message instead of safetensors'. The code below carries all three.
 
+**Corrected again 2026-12-25, after implementation and its review.** The review found three
+Important gaps, all in the brief's code, and the controller found one more re-reading the loop. Of
+the three ways a chunk ends without word timings, one was announced, one went to stderr — which
+the server shows only on a failed run — and one was silent; every one of them now prints a stdout
+`notice` naming its reason and the consequence (the chunk is highlighted as a whole). The
+silent-chunk case asserted only the words file, so reverting the pause to zero samples still passed
+it; it now reads the WAV's length and builds the chapter's sync map from the output. And the chunk
+files were written after the resume branch, so a chunk resumed from the directory died with
+`UnboundLocalError` or had its words overwritten by its neighbour's — they are written only when
+the chunk was rendered here. The timings were also aligned on the page's own tokens, a guess at
+what the voice was given; they are now aligned on the rewritten tokens through `rewrite_tokens`
+and folded back by `page_words` (Task 3). The Minors went with them: event shapes asserted, a
+third case running the script twice on one chunks directory, every word's text checked, the
+docstring, a message that names the consequence without claiming a cause `timed_pieces` cannot
+distinguish, a multi-piece chunk through `main()`, and the temp directory removed on every path.
+The code below is the corrected one.
+
 `scripts/synthesize_sr_tts.py` speaks a chunked chapter through the vendored package, with the
 same contract as `synthesize_mms_tts.py`: JSON events on stdout (`chunks`, `progress`, `done`,
-plus `notice` when a chunk was rewritten), `.partial` renamed when whole and removed on failure,
-resume from existing chunk audio, `HF_HUB_OFFLINE=1` honoured by the caller, one seed per chunk.
-Word timings ride on the model's durations; a rewrite is logged; an unspeakable sentence fails
-the run with its name in the error, and a chunk with nothing to say — a scene break — is silence.
+plus `notice` when a chunk was rewritten and when one will be highlighted as a whole), `.partial`
+renamed when whole and removed on failure, resume from existing chunk audio, `HF_HUB_OFFLINE=1`
+honoured by the caller, one seed per chunk. Word timings ride on the model's durations, aligned on
+the rewritten tokens and folded back onto the page's own; a rewrite is logged; an unspeakable
+sentence fails the run with its name in the error, and a chunk with nothing to say — a scene
+break — is silence.
 
 **Files:**
 - Create: `scripts/synthesize_sr_tts.py`
-- Modify (test): `packages/server/src/lib/sr-g2p.test.ts` — the two weights-gated end-to-end cases
+- Modify (test): `packages/server/src/lib/sr-g2p.test.ts` — the three weights-gated end-to-end cases
 - (the weights themselves arrive through the bundle downloaded in Step 2)
 
 **Interfaces:**
@@ -1980,13 +2570,21 @@ the run with its name in the error, and a chunk with nothing to say — a scene 
 
 - [ ] **Step 1: Extend the failing test**
 
-In `packages/server/src/lib/sr-g2p.test.ts`, add after the imports:
+In `packages/server/src/lib/sr-g2p.test.ts`, the header is — the `music-metadata` and `sync-map.ts`
+imports and `stat` came with the fix wave's assertions:
 
 ```ts
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { parseFile } from "music-metadata";
+import { describe, expect, it } from "vitest";
+
+import { env } from "../env.ts";
+import { scriptPath } from "./paths.ts";
+import { buildSyncMapFromChunks } from "./sync-map.ts";
 ```
 
 and after the `g2p` helper, before the first `describe`:
@@ -2012,44 +2610,103 @@ and at the end of the file:
 
 ```ts
 describe.skipIf(!weightsPresent)("the Serbian narrator end to end", () => {
-  it("narrates two spoken chunks around a silent one, and times most of their words", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "sr-narrator-"));
-    const input = path.join(dir, "input.txt");
-    const output = path.join(dir, "ch000.wav");
-    const chunksDir = path.join(dir, "chunks");
-    await writeFile(input, "Књига је на столу.\f* * *\fГодине 1943. у Београду је живело око 370.000 становника.", "utf-8");
+  type NarratorEvent = {
+    type: string;
+    total?: number;
+    chunk?: number;
+    totalChunks?: number;
+    audioSeconds?: number;
+    chunks?: number;
+    message?: string;
+  };
+  type TimedWord = { text: string; after: string; startMs: number; endMs: number };
+
+  const rewritten = "Imao je 1½ kg šećera. Било је 25°C у подне.";
+  const passage = "Године 1943. у Београду је живело око 370.000 становника.";
+  // The server's own subprocess environment, the fallback flag included: it can put a line on stderr
+  const narratorEnv = { ...process.env, HF_HUB_OFFLINE: "1", PYTORCH_ENABLE_MPS_FALLBACK: "1" };
+
+  function narrate(input: string, output: string, chunksDir: string): NarratorEvent[] {
     const run = spawnSync(
       python,
       [scriptPath("synthesize_sr_tts.py"), "--input", input, "--output", output, "--voice", "dragana", "--chunks-dir", chunksDir],
-      { encoding: "utf-8", env: { ...process.env, HF_HUB_OFFLINE: "1" } },
+      { encoding: "utf-8", env: narratorEnv },
     );
-    expect(run.status, run.stderr).toBe(0);
     // A successful run's stderr is empty: the two torch load warnings are silenced by message in
     // the script, and anything left on stderr would sit at the top of a real failure's message.
-    expect(run.stderr).toBe("");
+    expect(run.stderr, run.stdout).toBe("");
+    expect(run.status, run.stdout).toBe(0);
     // Only lines that start a JSON object are events; espeak or a library may print otherwise.
-    const events = run.stdout.split("\n").filter((line) => line.startsWith("{"))
-      .map((line) => JSON.parse(line) as { type: string; total?: number });
-    expect(events[0]).toMatchObject({ type: "chunks", total: 3 });
-    expect(events.at(-1)).toMatchObject({ type: "done" });
-    expect(existsSync(output)).toBe(true);
-    // The middle chunk has nothing to say: silence and no words, not a failed chapter
-    expect(JSON.parse(await readFile(path.join(chunksDir, "chunk-002.words.json"), "utf-8"))).toEqual([]);
-    const words = JSON.parse(await readFile(path.join(chunksDir, "chunk-001.words.json"), "utf-8")) as {
-      text: string; startMs: number; endMs: number;
-    }[];
-    expect(words.length).toBeGreaterThan(0);
-    const placed = words.filter((w) => w.endMs > w.startMs);
-    expect(placed.length / words.length).toBeGreaterThanOrEqual(0.85);
-    // Placed is not enough: inside a replace block every written token takes an equal share of one
-    // stretch (phoneme_words.py written_word_spans), which looks placed and times nothing. The
-    // four words of "Књига је на столу." read at real phoneme durations are not four equal quarters.
-    const durations = placed.map((w) => w.endMs - w.startMs);
-    expect(Math.max(...durations)).toBeGreaterThan(Math.min(...durations) * 1.5);
-    // The original Cyrillic token came back into the word — the alignment ran on the
-    // transliterated copy, the timings carry the page's own text.
-    expect(words[0]).toMatchObject({ text: "Књига" });
-    await rm(dir, { recursive: true, force: true });
+    return run.stdout.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line) as NarratorEvent);
+  }
+
+  async function timedWords(chunksDir: string, index: number): Promise<TimedWord[]> {
+    const file = path.join(chunksDir, `chunk-${String(index).padStart(3, "0")}.words.json`);
+    return JSON.parse(await readFile(file, "utf-8")) as TimedWord[];
+  }
+
+  function span(words: TimedWord[], text: string): number {
+    const word = words.find((w) => w.text === text);
+    if (!word) throw new Error(`no word ${text} in ${words.map((w) => w.text).join(" ")}`);
+    return word.endMs - word.startMs;
+  }
+
+  it("narrates rewritten chunks around a silent one, and carries the page's own words", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "sr-narrator-"));
+    try {
+      const input = path.join(dir, "input.txt");
+      const output = path.join(dir, "ch000.wav");
+      const chunksDir = path.join(dir, "chunks");
+      await writeFile(input, `${rewritten}\f* * *\f${passage}`, "utf-8");
+      const events = narrate(input, output, chunksDir);
+
+      // Every event the server reads, in the shape it reads it (tts.ts synthesizeChunkedBackend)
+      expect(events[0]).toEqual({ type: "chunks", total: 3 });
+      const progress = events.filter((e) => e.type === "progress");
+      expect(progress.map((e) => e.chunk)).toEqual([1, 2, 3]);
+      expect(progress.map((e) => e.totalChunks)).toEqual([3, 3, 3]);
+      const seconds = progress.map((e) => e.audioSeconds ?? 0);
+      expect(seconds).toEqual([...seconds].sort((a, b) => a - b));
+      const meta = await parseFile(output, { duration: true });
+      expect(meta.format.sampleRate).toBe(24000);
+      const done = events.at(-1);
+      expect(done?.type).toBe("done");
+      expect(done?.chunks).toBe(3);
+      expect(Math.abs((done?.audioSeconds ?? 0) - (meta.format.duration ?? 0))).toBeLessThan(0.2);
+      // The rewrite is announced, with what it changed
+      const notices = events.filter((e) => e.type === "notice").map((e) => e.message ?? "");
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toContain("Chunk 1 rewritten for the Serbian voice");
+      expect(notices[0]).toContain("½→i po");
+
+      // The middle chunk has nothing to say. It is half a second of silence, not a failed chapter
+      // and not an empty file: buildSyncMapFromChunks refuses a chunk of no length and would leave
+      // the whole chapter without a sync map.
+      const silent = await parseFile(path.join(chunksDir, "chunk-002.wav"), { duration: true });
+      expect(silent.format.sampleRate).toBe(24000);
+      expect(silent.format.duration).toBeCloseTo(0.5, 2);
+      expect(await timedWords(chunksDir, 2)).toEqual([]);
+      const map = await buildSyncMapFromChunks(chunksDir, Math.round((meta.format.duration ?? 0) * 1000));
+      expect(map?.chunks.map((c) => c.text)).toEqual([rewritten, "* * *", passage]);
+
+      // The timings carry the page's own tokens — every one, in order, rebuilding the chunk
+      const first = await timedWords(chunksDir, 1);
+      expect(first.map((w) => w.text + w.after).join("")).toBe(rewritten);
+      expect((await timedWords(chunksDir, 3)).map((w) => w.text + w.after).join("")).toBe(passage);
+      const placed = first.filter((w) => w.endMs > w.startMs);
+      expect(placed.length / first.length).toBeGreaterThanOrEqual(0.85);
+      // Placed is not enough: inside a replace block every written token takes an equal share of one
+      // stretch (phoneme_words.py written_word_spans), which looks placed and times nothing. The
+      // four words of "Књига је на столу." read at real phoneme durations are not four equal quarters.
+      const durations = first.map((w) => w.endMs - w.startMs);
+      expect(Math.max(...durations)).toBeGreaterThan(Math.min(...durations) * 1.5);
+      // A token the rewrite expanded keeps the time of every word made from it: "25°C" is said as
+      // four words and is the longest in its sentence; "1½" is three and outlasts the "kg" after it
+      expect(span(first, "25°C")).toBeGreaterThan(span(first, "подне.") * 2);
+      expect(span(first, "1½")).toBeGreaterThan(span(first, "kg"));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }, 180_000);
 
   it("splits an over-long chunk into pieces whose records and silence line up", async () => {
@@ -2081,7 +2738,7 @@ print(json.dumps({
     "silenceOk": silence,
 }))
 `;
-    const run = spawnSync(python, ["-c", program], { encoding: "utf-8", env: { ...process.env, HF_HUB_OFFLINE: "1" } });
+    const run = spawnSync(python, ["-c", program], { encoding: "utf-8", env: narratorEnv });
     expect(run.status, run.stderr).toBe(0);
     const r = JSON.parse(run.stdout) as { pieces: number; records: number; lenOk: boolean; startsOk: boolean; silenceOk: boolean };
     expect(r.records).toBe(r.pieces);
@@ -2089,6 +2746,50 @@ print(json.dumps({
     expect(r.lenOk).toBe(true);
     expect(r.startsOk).toBe(true);
     expect(r.silenceOk).toBe(true);
+  }, 300_000);
+
+  it("reads a chunk longer than one piece through the script, and resumes from its chunk files", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "sr-narrator-long-"));
+    try {
+      // Longer than the model's context, so the script's own loop renders it as several pieces
+      const long = "Књига је написана у Београду, у Новом Саду и у Нишу. ".repeat(9).trim();
+      const input = path.join(dir, "input.txt");
+      const output = path.join(dir, "ch000.wav");
+      const chunksDir = path.join(dir, "chunks");
+      await writeFile(input, long, "utf-8");
+
+      const count = spawnSync(python, ["-c", `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(scriptPath(""))})
+from synthesize_sr_tts import select_device, weight_dir
+from sr_styletts2.serbian_tts import SerbianTTS
+tts = SerbianTTS(model_dir=${JSON.stringify(scriptPath("sr_styletts2"))}, device=select_device(), weights_dir=weight_dir(True))
+print(json.dumps(len(tts.phonemize(${JSON.stringify(long)}))))
+`], { encoding: "utf-8", env: narratorEnv });
+      expect(count.status, count.stderr).toBe(0);
+      expect(Number(count.stdout.trim())).toBeGreaterThanOrEqual(2);
+
+      const first = narrate(input, output, chunksDir);
+      expect(first[0]).toEqual({ type: "chunks", total: 1 });
+      expect(first.at(-1)?.type).toBe("done");
+      expect(existsSync(`${output}.partial`)).toBe(false);
+      const bytes = await readFile(output);
+      const words = await timedWords(chunksDir, 1);
+      expect(words.map((w) => w.text + w.after).join("")).toBe(long);
+      expect(words.filter((w) => w.endMs > w.startMs).length / words.length).toBeGreaterThanOrEqual(0.85);
+      const chunkFile = path.join(chunksDir, "chunk-001.wav");
+      const written = (await stat(chunkFile)).mtimeMs;
+
+      // Again on the same chunk files: nothing is rendered a second time — the chunk's file keeps
+      // its writing time — and the chapter comes out byte for byte
+      const second = narrate(input, output, chunksDir);
+      expect(second.filter((e) => e.type === "progress")).toHaveLength(1);
+      expect((await stat(chunkFile)).mtimeMs).toBe(written);
+      expect(await readFile(output)).toEqual(bytes);
+      expect(existsSync(`${output}.partial`)).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }, 300_000);
 });
 ```
@@ -2128,7 +2829,7 @@ byte-identical files then describe a revision the checkout cannot prove it holds
 cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/sr-g2p.test.ts
 ```
 
-Expected: both end-to-end cases fail because `scripts/synthesize_sr_tts.py` does not exist — the
+Expected: the end-to-end cases fail because `scripts/synthesize_sr_tts.py` does not exist — the
 spawns exit non-zero and the harness raises their stderr (`can't open file …`). The g2p cases from
 Task 4 still pass.
 
@@ -2141,12 +2842,13 @@ Create `scripts/synthesize_sr_tts.py` with exactly:
 """Serbian narrator: StyleTTS2-76M (adlinga/styletts2-76m-serbian), nine preset voices, 24 kHz.
 
 The same contract as the other narrator scripts (synthesize_mms_tts.py): JSON events on stdout
-(chunks, progress, done — plus notice when a chunk had to be rewritten), chunks separated by \f in
-the input file, audio streamed into <output>.partial and renamed when whole, resume from the chunk
-files, HF_HUB_OFFLINE=1 set by the caller. Word timings come from the model's own per-phoneme
-durations: scripts/sr_styletts2/timings.py places them, scripts/phoneme_words.py aligns the words,
-on a transliterated copy of the chunk so Cyrillic text places too. No --speed: the model has no
-speed parameter.
+(chunks, progress, done — plus a notice when a chunk had to be rewritten, and when a chunk will be
+highlighted as a whole because its words could not be timed), chunks separated by \f in the input
+file, audio streamed into <output>.partial and renamed when whole, resume from the chunk files,
+HF_HUB_OFFLINE=1 set by the caller. Word timings come from the model's own per-phoneme durations:
+scripts/sr_styletts2/timings.py places them, scripts/phoneme_words.py aligns the words on a
+transliterated copy of the chunk's rewritten tokens so Cyrillic text places too, and timings.py
+folds their times back onto the page's own tokens. No --speed: the model has no speed parameter.
 """
 
 import argparse
@@ -2172,8 +2874,8 @@ from chunk_io import load_existing_chunk, read_chunks, write_chunk_manifest, wri
 from phoneme_words import chunk_words  # noqa: E402
 from sr_styletts2.prepare_serbian_tts_g2p import latinize  # noqa: E402
 from sr_styletts2.serbian_tts import SerbianTTS, VOICES  # noqa: E402
-from sr_styletts2.text_guard import speakable  # noqa: E402
-from sr_styletts2.timings import SAMPLES_PER_FRAME, key_text, timed_pieces, to_ipa  # noqa: E402
+from sr_styletts2.text_guard import rewrite_tokens, speakable  # noqa: E402
+from sr_styletts2.timings import SAMPLES_PER_FRAME, key_text, page_words, timed_pieces, to_ipa  # noqa: E402
 
 SR_REPO = "adlinga/styletts2-76m-serbian"
 SR_REVISION = "5b451e8a938f94b4c38b6158fc72be74c67a0a09"
@@ -2275,24 +2977,36 @@ def main() -> None:
                     torch.mps.empty_cache()
                 waveform = signal.numpy()
                 timed = timed_pieces(records)
+                reason = ""
                 if not timed:
-                    # The chunk falls back to sentence highlighting — but a wrong constant or a drifting
-                    # model would do that to every chunk of every book and leave no trace
+                    # A wrong constant or a drifting model would do this to every chunk of every book,
+                    # so the measurement is named rather than the conclusion claimed
                     frames = sum(sum(record.durations) for record in records)
                     samples = sum(record.samples for record in records)
-                    print(json.dumps({"type": "notice", "message": f"Chunk {index} has no word timings: {frames} frames over {samples} samples is not {SAMPLES_PER_FRAME} per frame"}), flush=True)
-                if timed:
+                    reason = f"its {frames} frames of phonemes do not fit its {samples} samples at {SAMPLES_PER_FRAME} a frame"
+                else:
                     try:
-                        # Aligned on a transliterated copy of the chunk — Cyrillic Књига never equals
-                        # Latin Knjiga by letter — with the original tokens put back before the timings
-                        # are written, so the sync map carries the page's own words.
-                        words = chunk_words(key_text(chunk.split(), latinize), spoken, phonemize_word, timed, sample_rate)
-                        for word, token in zip(words, chunk.split()):
-                            word["text"] = token
+                        # Aligned on the rewritten tokens — the text the voice was given, word for word
+                        # with what it speaks; Cyrillic Књига never equals Latin Knjiga by letter, so on
+                        # a transliterated copy. Their times are folded back onto the page's own tokens,
+                        # so the sync map carries the book's words: aligned on those directly, a word
+                        # the rewrite inserted ("i po" for ½) can pair with a written "i" and take its
+                        # time, and a token the rewrite dropped counts as a word that was not placed.
+                        rewritten = rewrite_tokens(chunk)
+                        aligned = chunk_words(key_text([token for token, _ in rewritten], latinize), spoken, phonemize_word, timed, sample_rate)
+                        if aligned:
+                            words = page_words(chunk.split(), rewritten, aligned)
+                        else:
+                            reason = "too few of its words matched the audio's phonemes"
                     except Exception as exc:  # timings are a bonus; a failure costs them, not the chapter
-                        print(f"word timings failed for chunk {index}: {exc}", file=sys.stderr)
+                        reason = f"aligning its words failed ({type(exc).__name__}: {exc})"
                         words = []
+                if reason:
+                    # On stdout with the other events: the server shows stderr only on a failed run
+                    print(json.dumps({"type": "notice", "message": f"Chunk {index} will be highlighted as a whole, without word timings: {reason}"}), flush=True)
 
+            # Written only when the chunk was spoken here: a chunk resumed from the directory keeps
+            # the words it was given then
             if args.chunks_dir:
                 os.makedirs(args.chunks_dir, exist_ok=True)
                 sf.write(os.path.join(args.chunks_dir, f"chunk-{index:03d}.wav"), waveform, sample_rate)
@@ -2423,6 +3137,18 @@ its chunk limits, the `notice` event and the preview branch; `lib/mcp-server.ts`
 Serbian narrators in `list_voices`. The dispatch passes no `pythonBin` (the main environment) and
 no `--speed`.
 
+**Corrected 2026-12-25, after the review (Approved; six Minors, all closed).** `SR_CHUNKS` is not
+exported — Task 8 cannot import the server's `tts.ts` and never needed it. Before each of the two
+engine if-chains' fallthroughs there is now a `never` check, as AGENTS.md asks: a union member
+added without a branch fails the build instead of running MMS or previewing in Bulgarian (the
+first attempt failed typecheck itself — in `getPreviewTextForVoice` the fallthrough serves three
+Bulgarian engines, MMS, BgTTS and Piper — which is the check doing its job). The
+`document-narration.test.ts` line is gone: `voiceLabel` answers "Dragana" through its default
+branch too, so it could not fail. The dispatch test gains an abort case and a typed spawn mock
+with guarded reads in place of casts; `voice-catalog.test.ts` pins the prefix row by
+`engineForVoiceId`, which only the row answers. The code blocks below show the brief as it was
+dispatched; the tree is the truth for these six.
+
 **Files:**
 - Modify: `packages/server/src/lib/voice-catalog.ts`
 - Modify: `packages/server/src/lib/tts.ts`
@@ -2434,8 +3160,7 @@ no `--speed`.
 
 **Interfaces:**
 - Consumes: `scripts/synthesize_sr_tts.py` (Task 6), the `serbian` bundle id (Task 5).
-- Produces (Task 8): `ENGINE_PREFIXES` row and `narratorVoices` entries the web picker reads;
-  `SR_CHUNKS` exported from `tts.ts`.
+- Produces (Task 8): `ENGINE_PREFIXES` row and `narratorVoices` entries the web picker reads.
 
 - [ ] **Step 1: Write the failing dispatch test**
 
@@ -2929,6 +3654,24 @@ The picker groups by provider finer than `engine`, so the Serbian narrators get 
 label; the provider order puts them after the Bulgarian ones; the Serbian pane shows the bundle
 notice beside the Bulgarian one.
 
+**Corrected 2026-12-25, after execution and review.** The union reaches both wires: `MODEL_BUNDLE_IDS
+as const` in `model-bundles.ts` drives `z.enum` on the tRPC `models.download` input
+(`routes/models.ts`) and a guarded lookup in the MCP `start_download` tool — which, measured,
+started a download of nothing for a typo'd id — and `startBundleDownload` takes `ModelBundleId`.
+The test calls `providerOfVoice({ id: "sr-styletts2:dragana" })`: the function's signature is
+`Pick<Voice, "id">`, so the bare string below was a `TypeError`. And the RED the brief predicts
+for the voices case no longer happens once Task 7's catalog is in the tree — only the provider
+case fails first.
+
+**The review (Needs fixes; one Important, three Minor; all closed 2026-12-25).** The union now
+reaches the last place it was a `string`: `whenBundleInstalled`'s callback and the worker's
+`requeueWaitingWork` take `ModelBundleId`, so a typo in the requeue comparison fails typecheck
+(proven with `"serach"`). `model-bundles.test.ts` asserts the TypeScript list and the Python
+table's ids are the same set, both ways, instead of carrying a copy; the MCP test's mock takes the
+real constant through `importOriginal`, and its case asserts `startBundleDownload` was called with
+`"serbian"`. The notice's spacing lives on `ModelBundleNotice`'s new `className`, so a wrapper no
+longer keeps a 12 px margin once the bundle is installed and the notice renders nothing.
+
 **Files:**
 - Modify: `packages/web/src/lib/voices.ts`
 - Modify: `packages/web/src/components/voice-picker/VoiceLibraryModal.tsx`
@@ -3053,6 +3796,25 @@ words placed is reported, the way Piper's "120 of 120 real Bulgarian chunks plac
 measurement is a development script, never imported by product code; the numbers land in the
 vendored README.
 
+**Corrected 2026-12-25, after Task 6's review and the guard's second review.** The script speaks
+every chunk through the narrator's own chain — `speakable` → `render` → `timed_pieces` →
+`chunk_words` on the *rewritten* tokens → `page_words` — so what it measures is what ships; its
+first version re-implemented the alignment on the chunk's own tokens, which is exactly the guess
+`rewrite_tokens` replaced. Words placed and the share count the page's own tokens; matched share is
+reported over the rewritten tokens, with its own denominator. It also times itself, per passage,
+because Task 6's realtime figures were taken while a test suite ran on the same GPU: this run
+is made with nothing else on the machine's GPU, and its numbers are the ones the README carries.
+
+**Measured 2026-12-25, alone on the GPU (an Apple M5).** The script below differs from the brief's
+first version in two places, both to be the narrator: it calls `torch.mps.empty_cache()` after every
+chunk on MPS, as `synthesize_sr_tts.py` does, and it takes its diagnostic spans and matched share
+over the *transliterated* rewritten tokens — the key `chunk_words` aligns on; without that, a
+Cyrillic token never equals a Latin spoken one by letter. Over the eight passages 9,245 of 9,247
+words in 636 of 637 chunks carry a time: the one chunk is sr-stradija's `— А ти?`, where the voice
+reduces the conjunction to `ɐ` in context while the word alone phonemises as `ˈa`. Realtime is 10.2
+and 11.0 over the two long passages, 12.0–14.3 over the short ones, 9.0 on the first with the
+warm-up. The table is in `scripts/sr_styletts2/README.md`, dated the day of the run.
+
 **Files:**
 - Create: `scripts/sr_styletts2/measure_placement.py`
 - Modify: `scripts/sr_styletts2/README.md` (the measurement table appended)
@@ -3076,11 +3838,11 @@ Create `scripts/sr_styletts2/measure_placement.py` with exactly:
 Development only — never imported by product code. Chunks each passage the way the server chunks
 Serbian text (180/40 over sentences on blank-line paragraphs — a Python stand-in for
 lib/tts-chunks.ts), speaks every chunk exactly as scripts/synthesize_sr_tts.py does
-(speakable -> render -> timed_pieces -> chunk_words), and answers one JSON line per passage:
-chunks, chunks whose word timings survived the reliability thresholds, the share of words a time
-was placed on — diagnosed below the thresholds chunk_words itself applies — and matchedShare, the
-share of written tokens an equal opcode really matched, which a replace block's evenly-shared
-stretches cannot fake. Wikisource page furniture ({{templates}}, [[links]], <poem>, '''bold''',
+(speakable -> render -> timed_pieces -> chunk_words on the rewritten tokens -> page_words), and
+answers one JSON line per passage: chunks, chunks whose word timings survived the reliability
+thresholds, the share of the page's words a time was placed on, matchedShare — the share of the
+rewritten tokens an equal opcode really matched, which a replace block's evenly-shared stretches
+cannot fake — and the realtime factor of the rendering. Wikisource page furniture ({{templates}}, [[links]], <poem>, '''bold''',
 categories) is stripped first; on plain prose the stripping is a no-op.
 """
 
@@ -3089,6 +3851,7 @@ import difflib
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 import torch
@@ -3099,8 +3862,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from phoneme_words import _HAS_LETTER, _IS_WORD, _key, chunk_words, spoken_word_spans, written_word_spans  # noqa: E402
 from sr_styletts2.prepare_serbian_tts_g2p import latinize  # noqa: E402
 from sr_styletts2.serbian_tts import SerbianTTS  # noqa: E402
-from sr_styletts2.text_guard import speakable  # noqa: E402
-from sr_styletts2.timings import key_text, timed_pieces, to_ipa  # noqa: E402
+from sr_styletts2.text_guard import rewrite_tokens, speakable  # noqa: E402
+from sr_styletts2.timings import key_text, page_words, timed_pieces, to_ipa  # noqa: E402
 from models import SR_REPO, SR_REVISION  # noqa: E402
 
 _WIKI_TEMPLATES = re.compile(r"\{\{[^{}]*\}\}")
@@ -3207,43 +3970,63 @@ def main() -> None:
     for passage in sorted(args.passages.glob("*.txt")):
         text = strip_wiki(passage.read_text(encoding="utf-8"))
         chunks = chunk_like_the_server(text)
-        total_words = placed_words = matched_words = with_timings = 0
+        total_words = placed_words = matched_words = rewritten_words = with_timings = 0
+        audio_seconds = 0.0
         failures = []
+        started = time.perf_counter()
         for index, chunk in enumerate(chunks, start=1):
             try:
-                torch.manual_seed(0)
-                pieces, spoken, _rewritten = speakable(chunk, lambda value: (tts.phonemize(value), tts.g2p.spoken_text(value)))
+                # One seed per chunk, as the narrator seeds it
+                torch.manual_seed(index)
+                pieces, spoken, rewritten_notice = speakable(chunk, lambda value: (tts.phonemize(value), tts.g2p.spoken_text(value)))
                 signal, records = tts.render(pieces, args.voice, with_timing=True)
+                if device.type == "mps":
+                    # As the narrator does after every chunk: each chunk is a new shape, and the
+                    # MPS allocator otherwise caches every freed buffer
+                    torch.mps.empty_cache()
+                audio_seconds += len(signal) / tts.sample_rate
                 timed = timed_pieces(records)
-                written = key_text(chunk.split(), latinize)
-                written_tokens = written.split()
+                # The narrator's chain: chunk_words on the rewritten tokens — the text the voice was
+                # given — then page_words folds their times onto the page's own tokens
+                rewritten = rewrite_tokens(chunk)
+                written_tokens = [token for token, _ in rewritten]
+                # The alignment key the narrator aligns on: the rewritten tokens transliterated,
+                # because the spoken text is Latin and Cyrillic Књига never equals Latin Knjiga by
+                # letter (key_text + latinize, as chunk_words receives them in synthesize_sr_tts.py)
+                key_tokens = key_text(written_tokens, latinize).split()
                 spoken_tokens = spoken.split()
                 word_phonemes = [phonemize_word(t) if _HAS_LETTER.search(t) else None for t in spoken_tokens]
                 spoken_spans, matched = spoken_word_spans(word_phonemes, timed)
-                spans = written_word_spans(written_tokens, spoken_tokens, spoken_spans)
-                lettered = [i for i, t in enumerate(written_tokens) if _IS_WORD.search(t)]
+                spans = written_word_spans(key_tokens, spoken_tokens, spoken_spans)
+                lettered = [i for i, t in enumerate(key_tokens) if _IS_WORD.search(t)]
                 placed = sum(spans[i] is not None for i in lettered)
-                total_words += len(lettered)
-                placed_words += placed
+                page_tokens = chunk.split()
+                page_lettered = [i for i, t in enumerate(page_tokens) if _IS_WORD.search(t)]
+                total_words += len(page_lettered)
                 # "Placed" counts the evenly-shared stretches a replace block hands out, which
-                # time nothing. The share of written tokens an equal opcode really matched is the
+                # time nothing. The share of rewritten tokens an equal opcode really matched is the
                 # number that cannot be faked by a key that matched nothing. Only lettered tokens
                 # count towards it: a punctuation-only token has an empty key, matches any other
                 # empty key, and would inflate the share past the placed one.
                 matcher = difflib.SequenceMatcher(
-                    None, [_key(t) for t in written_tokens], [_key(t) for t in spoken_tokens], autojunk=False)
+                    None, [_key(t) for t in key_tokens], [_key(t) for t in spoken_tokens], autojunk=False)
                 lettered_set = set(lettered)
                 matched_words += sum(
                     1 for tag, i1, i2, _j1, _j2 in matcher.get_opcodes() if tag == "equal"
                     for i in range(i1, i2) if i in lettered_set)
-                if chunk_words(written, spoken, phonemize_word, timed, tts.sample_rate):
+                rewritten_words += len(lettered)
+                aligned = chunk_words(key_text(written_tokens, latinize), spoken, phonemize_word, timed, tts.sample_rate)
+                if aligned:
+                    page = page_words(page_tokens, rewritten, aligned)
+                    placed_words += sum(page[i]["endMs"] > page[i]["startMs"] for i in page_lettered)
                     with_timings += 1
-                elif lettered:
-                    failures.append({"chunk": index, "matched": round(matched, 3), "placed": f"{placed}/{len(lettered)}"})
+                elif page_lettered:
+                    failures.append({"chunk": index, "matched": round(matched, 3), "placed": f"{placed}/{len(lettered)}", "rewritten": rewritten_notice})
             except Exception as exc:
                 failures.append({"chunk": index, "error": f"{type(exc).__name__}: {exc}"})
         share = placed_words / total_words if total_words else 0.0
-        matched_share = matched_words / total_words if total_words else 0.0
+        matched_share = matched_words / rewritten_words if rewritten_words else 0.0
+        seconds = time.perf_counter() - started
         print(json.dumps({
             "passage": passage.name,
             "chunks": len(chunks),
@@ -3251,7 +4034,11 @@ def main() -> None:
             "words": total_words,
             "placed": placed_words,
             "share": round(share, 3),
+            "rewrittenWords": rewritten_words,
             "matchedShare": round(matched_share, 3),
+            "audioSeconds": round(audio_seconds, 1),
+            "renderSeconds": round(seconds, 1),
+            "realtime": round(audio_seconds / seconds, 1) if seconds else 0.0,
             "failures": failures,
         }), flush=True)
 
@@ -3281,9 +4068,11 @@ HF_HUB_OFFLINE=1 .venv/bin/python scripts/sr_styletts2/measure_placement.py \
 
 Expected: eight JSON lines (the passages dir holds `sr-cyrl`, `sr-latn`, `stress-sr-cyrl`,
 `stress-sr-latn`, `stress-hr-latn`, `hr-latn`, `sr-vodja`, `sr-stradija`); several minutes of
-rendering (~85 KB of text across the two long passages, at roughly the warm 20× realtime Task 6
-measured on MPS — slower on the CPU, which is unmeasured). Keep the real numbers; do not estimate
-or round beyond what the script printed. The `hr` rows are informational — Croatian text through
+rendering (~85 KB of text across the two long passages). **Run it with nothing else on the
+machine's GPU** — no test suite, no other agent's model run: Task 6's realtime figures (11.2×
+first, 10.3× warm) were taken while a full suite rendered the same model on MPS and are not a
+clean measurement; this run's `realtime` per passage is the number the README carries. Keep the
+real numbers; do not estimate or round beyond what the script printed. The `hr` rows are informational — Croatian text through
 the Serbian voice, recorded for the record, not a pass/fail.
 
 - [ ] **Step 4: Record the numbers in the vendored README**
@@ -3300,22 +4089,26 @@ transformers 4.57.6, numpy 1.26.4 — the versions Task 6's first-run step print
 Over the audition passages — the two Wikisource pieces stripped of their page furniture by
 `measure_placement.py`, every chunk spoken the way `synthesize_sr_tts.py` speaks it:
 
-| Passage | Chunks | Chunks with word timings | Words placed | Share | Matched share |
-| --- | --- | --- | --- | --- | --- |
-| sr-cyrl | … | … | … | … | … |
-| sr-latn | … | … | … | … | … |
-| stress-sr-cyrl | … | … | … | … | … |
-| stress-sr-latn | … | … | … | … | … |
-| stress-hr-latn | … | … | … | … | … |
-| hr-latn | … | … | … | … | … |
-| sr-vodja | … | … | … | … | … |
-| sr-stradija | … | … | … | … | … |
+| Passage | Chunks | Chunks with word timings | Words placed | Share | Matched share | Realtime |
+| --- | --- | --- | --- | --- | --- | --- |
+| sr-cyrl | … | … | … | … | … | … |
+| sr-latn | … | … | … | … | … | … |
+| stress-sr-cyrl | … | … | … | … | … | … |
+| stress-sr-latn | … | … | … | … | … | … |
+| stress-hr-latn | … | … | … | … | … | … |
+| hr-latn | … | … | … | … | … | … |
+| sr-vodja | … | … | … | … | … | … |
+| sr-stradija | … | … | … | … | … | … |
 
 The `hr` rows are Croatian text through the Serbian voice — recorded for the record, not a
-pass/fail. Matched share is the part of the placed share that came from real word-to-word matches;
-the difference is the evenly-shared stretches a replace block hands out. A chunk whose timings
-fell below the shared thresholds is listed with its matched and placed shares in the script's
-output; whatever those numbers say is what gets written here.
+pass/fail. Words placed and Share count the page's own tokens, after `page_words` folded the
+rewritten tokens' times back onto them. Matched share is taken over the *rewritten* tokens — the
+text the voice was given — and is the part of them an equal opcode really matched; the difference
+is the evenly-shared stretches a replace block hands out (a number the voice says in several
+words). A chunk whose timings fell below the shared thresholds is listed with its matched and
+placed shares in the script's output; whatever those numbers say is what gets written here.
+Realtime is audio seconds over rendering seconds for the passage, the model already loaded; the
+first passage carries the warm-up. Nothing else ran on the machine's GPU during this measurement.
 ```
 
 - [ ] **Step 5: Repo checks**
@@ -3338,6 +4131,17 @@ README changes for Croatian with Lana through the macOS `say` engine — the lan
 nobody repeats them. AGENTS.md needs nothing for Lana: its row for macOS `say` already covers every
 installed system voice.
 
+**Corrected 2026-12-25, before dispatch.** The realtime figures are Task 9's, not Task 6's: Task 6's
+were taken while a test suite rendered the same model on the same GPU. The implementer writes the
+token `REALTIME-SR` where a figure belongs (the README's engine row and the AGENTS.md tool row) and
+the controller replaces it from Task 9's JSON before anything is committed. The AGENTS.md row
+describes the alignment and the protective layer as they ended up — aligned on the rewritten tokens
+and folded back onto the page's, the layer on every chunk with its changes in `notice` events the
+book's log carries. `list_voices` names the Serbian narrators whether or not the bundle is
+downloaded, as it does MMS. One clause is added for the languages work, which has no docs task of
+its own: a Serbian book's OCR pack follows the page's script. The implementer runs lint and
+typecheck only — two server test processes on this machine destroy each other's template database.
+
 **Files:**
 - Modify: `README.md` (seven places, listed below)
 - Modify: `docs/tts-licensing.md`
@@ -3359,7 +4163,7 @@ Add two rows after the Bulgarian row:
 Add a row after the `| Piper, BgTTS-38M | CPU | Bulgarian |` row:
 
 ```markdown
-| StyleTTS2-76M | Metal on a Mac, CUDA or CPU on Linux, ~7–20x realtime on Metal in the main environment (measured, warm-up included on the slow end; the CPU is supported but unmeasured) | Serbian — nine narrators, every word timed (a 305 MB download from the picker) |
+| StyleTTS2-76M | Metal on a Mac, CUDA or CPU on Linux, REALTIME-SR on Metal in the main environment (measured with nothing else on the GPU; the CPU is supported but unmeasured) | Serbian — nine narrators, every word timed (a 305 MB download from the picker) |
 ```
 
 - [ ] **Step 3: README — the engines prose (around line 304)**
@@ -3414,7 +4218,7 @@ The Serbian StyleTTS2-76M model is Apache-2.0 for weights and release code, MIT 
 Insert a new section between the loudkit section and "Other engines — NOT verified":
 
 ```markdown
-## StyleTTS2-76M Serbian (`sr-styletts2:`) — shipped 2026-12-24, read from the release
+## StyleTTS2-76M Serbian (`sr-styletts2:`) — shipped 2026-12-25, read from the release
 
 - **Weights, voice presets and release code**: Apache-2.0 (© 2026 Viktor Skliznev,
   `adlinga/styletts2-76m-serbian`, pinned revision `5b451e8a938f94b4c38b6158fc72be74c67a0a09`).
@@ -3437,7 +4241,7 @@ Insert a new section between the loudkit section and "Other engines — NOT veri
 In the `list_voices` row (line 69), the middle of the sentence becomes:
 
 ```markdown
-| `list_voices` | Every usable narrator voice with its language: Kokoro, Pocket TTS, the Bulgarian narrators (BgTTS-38M and Piper when their envs are built, MMS), the nine Serbian StyleTTS2 narrators (once their bundle is downloaded), installed macOS voices, and Cartesia/ElevenLabs when a key is set. Filter by `language` or `engine`. |
+| `list_voices` | Every usable narrator voice with its language: Kokoro, Pocket TTS, the Bulgarian narrators (BgTTS-38M and Piper when their envs are built, MMS), the nine Serbian StyleTTS2 narrators (their 305 MB bundle downloads from the app's voice picker), installed macOS voices, and Cartesia/ElevenLabs when a key is set. Filter by `language` or `engine`. |
 ```
 
 - [ ] **Step 10: `AGENTS.md`**
@@ -3445,7 +4249,7 @@ In the `list_voices` row (line 69), the middle of the sentence becomes:
 Change 1 — a row in the Key External Tools table, after the loudkit row:
 
 ```markdown
-| **StyleTTS2-76M Serbian** (`adlinga/styletts2-76m-serbian` at a pinned revision; Apache-2.0 weights and release code, MIT for the StyleTTS2-derived code, CC-BY-4.0 training data; runs in the main `.venv` — no env of its own) | Nine Serbian narrators (`sr-styletts2:dragana` first), 24 kHz, ~7–20x realtime on Metal in the main environment (measured, warm-up included on the slow end; the CPU is supported but unmeasured), no speed parameter; 180-character chunks (`SR_CHUNKS`) because the 254-phoneme context fills before 240 characters of Cyrillic transliterate. **Word timings** from its per-phoneme durations (600 samples per frame): each word phonemised alone, decoded from the model's private-use codes (`scripts/sr_styletts2/timings.py`), aligned to the chunk's phonemes by `scripts/phoneme_words.py` — on a transliterated copy of the chunk, so Cyrillic text places too. A protective layer (`scripts/sr_styletts2/text_guard.py`) rewrites what the phonemiser refuses and fails the chapter naming the sentence it still cannot speak | `scripts/synthesize_sr_tts.py`, called by `lib/tts.ts`; vendored model code in `scripts/sr_styletts2/` |
+| **StyleTTS2-76M Serbian** (`adlinga/styletts2-76m-serbian` at a pinned revision; Apache-2.0 weights and release code, MIT for the StyleTTS2-derived code, CC-BY-4.0 training data; runs in the main `.venv` — no env of its own) | Nine Serbian narrators (`sr-styletts2:dragana` first), 24 kHz, REALTIME-SR on Metal in the main environment (measured with nothing else on the GPU; the CPU is supported but unmeasured), no speed parameter; 180-character chunks because the 254-phoneme context fills before 240 characters of Cyrillic transliterate. **Word timings** from its per-phoneme durations (600 samples per frame), decoded from the model's private-use codes (`scripts/sr_styletts2/timings.py`) and aligned to the words by `scripts/phoneme_words.py` — on the chunk's *rewritten* tokens, transliterated so Cyrillic text places too, and `page_words` folds their times back onto the page's own words. A protective layer (`scripts/sr_styletts2/text_guard.py`) runs on every chunk, because the phonemiser both refuses what a reader can say and reads garbage without an error (measured): it spells those out, drops the rest, and reports every change in a `notice` event the book's log carries; a sentence it still cannot make speakable fails the chapter, naming it. A chunk with nothing to say is half a second of silence, and a chunk whose words could not be timed is announced and highlighted as a whole | `scripts/synthesize_sr_tts.py`, called by `lib/tts.ts`; vendored model code in `scripts/sr_styletts2/` |
 ```
 
 Change 2 — the synthesize worker paragraph: the sentence "The Kokoro, MMS, BgTTS, Piper and
@@ -3468,16 +4272,20 @@ slugs** — `say:samantha`, not `say:Samantha`. …") gains one sentence at its 
 The Serbian narrators are `sr-styletts2:<preset>` — the nine preset names the model ships, `dragana` first.
 ```
 
+Change 5 — in the **ocrTextLayer** job's paragraph, the sentence beginning "The default is decided, not asked:" names the language rule ("the language is `books.language` when set, else the page's script from Tesseract's OSD …"). After it, one sentence for the language that prints in two scripts:
+
+```markdown
+Serbian is the exception: a book set to `sr` gets the pack of the page's script — `srp` or `srp_latn` — through the same OSD sample, because a Serbian book prints in either.
+```
+
 - [ ] **Step 11: Repo checks**
 
 ```bash
 pnpm lint
 pnpm typecheck
-DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm --filter @libratory/server test
-pnpm --filter @libratory/web test
 ```
 
-Expected: lint `0 errors`; typecheck exit 0; both suites green except the fixture-skipping file.
+Expected: lint `0 errors`; typecheck exit 0. Docs change no behaviour, so the suites are the controller's to run — once, alone.
 
 ---
 
@@ -3502,7 +4310,7 @@ Then, on the fork's own stack (ports 3133/3134, started by the controller — ne
 
 ## Open questions
 
-None. Every decision the spec left open is resolved in `tasks/serbian-croatian-narrator.md`
+None. Every decision the spec left open is resolved in `docs/serbian-croatian-narrator-spec.md`
 ("Resolved while planning") or in the brief; the two readings this plan had to settle are recorded
 in the plan report as decisions, not open questions: the `±1` tolerance in `timed_pieces` is a
 validation gate (deviation from 600 samples per frame beyond one sample yields no timings), and

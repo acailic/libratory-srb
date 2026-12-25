@@ -21,7 +21,7 @@ The reviewing agent had no file-write tool, so the controller saved its report v
 
 ---
 
-**Scope.** `.superpowers/sdd/serbian-narrator-plan.md` (2721 lines, ten tasks), read in full, checked against the spec's Part 1 (`tasks/serbian-croatian-narrator.md`), the brief's "Blueprint decisions", the plan report, and the repository. Paths below are relative to the repository root. "Plan N" is a line of the plan.
+**Scope.** `.superpowers/sdd/serbian-narrator-plan.md` (2721 lines, ten tasks), read in full, checked against the spec's Part 1 (`tasks/serbian-croatian-narrator.md`, since archived as `docs/serbian-croatian-narrator-spec.md`), the brief's "Blueprint decisions", the plan report, and the repository. Paths below are relative to the repository root. "Plan N" is a line of the plan.
 
 **Method.** Read-only. No shell was available, so no test, typecheck, Python or git command was run. Two findings (I-2, M-1) rest on a language-runtime fact rather than a file and are marked.
 
@@ -269,3 +269,57 @@ the README's release date against the hub's answer for the pinned revision (`cre
 - **Task 6, before it was written.** The first fix for a wordless chunk — zero samples — would
   have cost the whole chapter its sync map: `buildSyncMapFromChunks` refuses any chunk of no
   length. A wordless chunk is a 500 ms pause now.
+
+**Third round, the same day — Tasks 6 to 10, and the fix wave they brought.**
+
+- **Task 6, as implemented.** The review found three Important gaps, all in the plan's own code. Of
+  the three ways a chunk ends without word timings, one was announced, one went to stderr (the
+  server shows stderr only on a failed run) and one was silent; every one now prints one stdout
+  `notice` naming its reason and the consequence. The silent-chunk case asserted only the words
+  file, so reverting the pause to zero samples still passed it — the defect the correction had just
+  fixed; it now reads the WAV's length and builds the chapter's sync map from the output. Re-reading
+  the loop found a fourth: the chunk files were written after the resume branch, so a chunk resumed
+  from the directory died with `UnboundLocalError` or had its words overwritten by its neighbour's;
+  they are written only when the chunk was rendered there.
+- **Task 2's second review, and what the narrator does with it.** Its one Important claim about the
+  narrator's loop did not reproduce when measured, and was not taken as written; two smaller
+  defects behind it were real, and both are fixed. The timings were aligned on the page's own
+  tokens — a guess at the text the voice was given — so a word the rewrite inserted (`i po` for
+  `½`) could pair with a written `i` and take its time. The guard now answers, with every rewritten
+  token, the written tokens it came from (`rewrite_tokens`), the narrator aligns on the rewritten
+  tokens, and Task 3's `page_words` folds their times back onto the page's own: a written token two
+  rewritten tokens came from takes the time from the first's start to the last's end, a dropped one
+  takes none, and the second half of a joined word takes the whole word's.
+- **Task 7 — approved, six Minors closed.** Two assertions could not fail (`speedRangeFor` and
+  `voiceLabel` answer the same through their default branches; the first gained an
+  `engineForVoiceId` pin, the second was removed), `SR_CHUNKS` was exported for a Task 8 that cannot
+  import it, and no dispatch test covered an abort — one does now (`SIGKILL`, `TtsAbortedError`, the
+  `.partial` taken away). Two if-chains over the engine union ended in a default meant for one
+  engine; a `never` check before each fallthrough makes an engine without a branch a compile error.
+  The first attempt at that check failed typecheck, because three Bulgarian engines share the
+  preview fallthrough — which is what the check is for.
+- **Task 8 — needs fixes, all four closed.** The bundle id was a bare `string` end to end; it is a
+  union now — at the gate in the task, and to the wire afterwards (`MODEL_BUNDLE_IDS` drives the
+  tRPC input and a guarded MCP tool, and a typo `"serbin"` is refused by name). The one id left as
+  `string`, the installed-callback the requeue of waiting books reads, was the review's Important,
+  and is typed too. The notice's wrapper kept its margin once the bundle was installed and the
+  notice rendered nothing; `ModelBundleNotice` takes a `className` and both wrappers are gone. The
+  bundle's label, "Serbian voice — Dragana and eight more narrators", made the notice's sentence say
+  the same thing twice; it is "Serbian voice", as the Bulgarian bundle's is "Bulgarian voice".
+- **Task 9 — the one-passage speed did not survive.** Measured alone on the GPU (an Apple M5,
+  637 chunks through the narrator's whole chain): 9,245 of 9,247 words in 636 of 637 chunks carry
+  a time — the one chunk is `— А ти?`, where the voice reduces the conjunction to `ɐ` in context
+  while the word alone phonemises as `ˈa` — and the realtime factor is 10.2 and 11.0 over the two
+  long passages, 12.0–14.3 over the short ones and 9.0 on the first, with the warm-up. The 20.3×
+  the plan carried from a one-off run (I-7) was one short passage, warm; the README now says
+  ~10–11×. The script differs from the plan's in two places, both to be the narrator: the
+  per-chunk `empty_cache` on MPS, and diagnostics taken over the transliterated rewritten tokens.
+  The implementer's process stalled without delivering a report; the controller checked its
+  artifacts and spoke the one chunk that lost its timings again, to name its cause.
+- **Task 10 — the docs.** The README (the language rows, the engine row, the engines, sync-map,
+  narrator, bundle and licensing prose), a licensing section in `docs/tts-licensing.md`, the
+  `list_voices` row in `docs/mcp.md`, and in `AGENTS.md` the tool row, the synthesize paragraph,
+  the `tts.ts` listing and the Serbian OCR sentence. It left a placeholder where the speed
+  belonged, as the plan asked, and Task 9's figure replaced it. `AGENTS.md` also gained one
+  paragraph this session earned: the server suite's global setup drops and recreates one template
+  database, so two server test processes at once skip hundreds of tests that are not failing.

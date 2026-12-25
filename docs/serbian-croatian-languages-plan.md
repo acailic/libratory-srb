@@ -18,7 +18,8 @@ concern. No new module, no schema change, no migration.
 **Tech stack:** TypeScript in a pnpm monorepo (`packages/server`: Fastify + tRPC; `packages/web`:
 React 19 + Vite). Vitest in both packages. The web package imports server `lib/` files directly.
 
-**Spec:** `tasks/serbian-croatian-narrator.md`, Part 2 (Croatian with Lana) and Part 3 (languages of
+**Spec:** `docs/serbian-croatian-narrator-spec.md` (the task file, archived when the feature
+landed), Part 2 (Croatian with Lana) and Part 3 (languages of
 the app).
 
 ## Global Constraints (bind every task)
