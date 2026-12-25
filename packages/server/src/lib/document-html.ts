@@ -130,6 +130,16 @@ export function exportLanguage(
   return code && code !== "und" ? code : null;
 }
 
+// What a read-along EPUB's builder is told the text is written in. A language that reads as no tag
+// still names itself: the builder turns an unreadable name to "und", where null would claim English.
+export function readaloudLanguage(
+  exported: { kind: "translation" | "transform" | undefined; key: string } | null | undefined,
+  bookLanguage: string | null,
+): string | null {
+  return exportLanguage(exported, bookLanguage)
+    ?? (exported?.kind === "translation" ? exported.key : bookLanguage);
+}
+
 export function inferDocumentLanguage(chapters: DocumentChapter[]): string {
   return inferLanguage(chapters.map((ch) => ch.text.slice(0, 2000)).join(" "));
 }

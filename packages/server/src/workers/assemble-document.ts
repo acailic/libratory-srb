@@ -1,7 +1,7 @@
 import { db } from "../db.ts";
 import { chapters, books, documents, chapterVariants } from "../schema.ts";
 import { eq, asc, and } from "drizzle-orm";
-import { documentLanguage, exportLanguage, renderChapterDocuments, renderDocumentHtml, type DocumentChapter } from "../lib/document-html.ts";
+import { documentLanguage, exportLanguage, readaloudLanguage, renderChapterDocuments, renderDocumentHtml, type DocumentChapter } from "../lib/document-html.ts";
 import { buildChapterEpub, buildDocument } from "../lib/vivliostyle.ts";
 import { bookOutputDir, bookTmpDir } from "../lib/paths.ts";
 import { appendLog } from "../lib/log.ts";
@@ -308,7 +308,8 @@ async function assembleReadaloud(
 
   await log(`Building synced EPUB (${readaloudChapters.length} chapters, read-along narration)`);
   try {
-    const writtenIn = exportLanguage(language ? { kind: await laneKindOf(bookId, language), key: language } : null, book.language) ?? language ?? null;
+    const lane = language ? { kind: await laneKindOf(bookId, language), key: language } : null;
+    const writtenIn = readaloudLanguage(lane, book.language);
     await buildReadaloudEpub({
       title: book.title,
       author: book.author,

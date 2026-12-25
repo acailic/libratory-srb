@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { documentLanguage, exportLanguage, inferLanguage, renderChapterDocuments, renderDocumentHtml, titleRepeatsAsFirstLine } from "./document-html.ts";
+import { documentLanguage, exportLanguage, inferLanguage, readaloudLanguage, renderChapterDocuments, renderDocumentHtml, titleRepeatsAsFirstLine } from "./document-html.ts";
 
 describe("titleRepeatsAsFirstLine", () => {
   it("matches when the first line equals the title modulo punctuation and case", () => {
@@ -264,6 +264,23 @@ describe("exportLanguage", () => {
   });
 });
 
+describe("readaloudLanguage", () => {
+  it("answers the tag exportLanguage reads", () => {
+    expect(readaloudLanguage({ kind: "translation", key: "German" }, "sr")).toBe("de");
+    expect(readaloudLanguage({ kind: "transform", key: "eli5" }, "sr")).toBe("sr");
+    expect(readaloudLanguage(null, "sr")).toBe("sr");
+  });
+
+  // The builder turns null to "en" and an unreadable name to "und": a language it cannot read must
+  // not come out as English
+  it("names the language itself when it reads as no tag, and leaves nothing-set as null", () => {
+    expect(readaloudLanguage(null, "no such language")).toBe("no such language");
+    expect(readaloudLanguage({ kind: "translation", key: "no such language" }, "sr")).toBe("no such language");
+    expect(readaloudLanguage({ kind: "transform", key: "eli5" }, "no such language")).toBe("no such language");
+    expect(readaloudLanguage(null, null)).toBeNull();
+  });
+});
+
 describe("inferLanguage", () => {
   it("counts the letters each of Serbian and Bulgarian keeps to itself", () => {
     const serbian = "Ово је довољно дугачак српски одломак написан ћирилицом, са још неколико речи да препознавање има довољно текста.";
@@ -272,6 +289,9 @@ describe("inferLanguage", () => {
     expect(inferLanguage(bulgarian)).toBe("bg");
     const macedonian = "Ова е доволно долг македонски абзац напишан на кирилица, со уште неколку зборови за препознавање да има доволно текст. Ќе кажам што ќе правиме утре.";
     expect(inferLanguage(macedonian)).toBe("mk");
+    // One borrowed Bulgarian word does not make the passage Bulgarian
+    const macedonianWithBulgarian = "Ова е доволно долг македонски абзац напишан на кирилица, со уште неколку зборови за препознавање да има доволно текст. Ќе кажам што ќе правиме утре, читаме за българина.";
+    expect(inferLanguage(macedonianWithBulgarian)).toBe("mk");
     expect(inferLanguage("This is a long enough English paragraph for detection to work.")).toBe("en");
     expect(inferLanguage("12345")).toBe("und");
   });
