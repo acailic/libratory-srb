@@ -228,6 +228,8 @@ Every engine covers a different set, so the answer to "does it do language X" de
 | English | 10 | loudkit (opt-in) |
 | Spanish, Italian, European Portuguese | 1 each | loudkit (opt-in) |
 | Bulgarian | 5 + system | BgTTS-38M (3 voices, opt-in), Piper Dimitar, MMS Bulgarian, macOS `Daria` |
+| Serbian | 9 | StyleTTS2-76M (downloadable from the picker; Cyrillic and Latin, every word timed) |
+| Croatian | system | macOS `Lana` |
 | French, Spanish, Italian, Brazilian Portuguese | 2 each | Kokoro |
 | Hindi | 4 | Kokoro |
 | Mandarin Chinese | 8 | Kokoro |
@@ -248,6 +250,7 @@ An AI provider key (DeepSeek, OpenAI, Anthropic, Gemini) drives the text feature
 | Pocket TTS | CPU, ~12x realtime | Six languages, and cloning your own voice |
 | loudkit | CPU and Metal, ~3x realtime on a Mac (CPU alone, as on Linux, ~0.3x), a 1.3 GB download | Nine languages with every word timed |
 | Piper, BgTTS-38M | CPU | Bulgarian |
+| StyleTTS2-76M | Metal on a Mac, ~10–11x realtime over long passages (12–14x over short ones; measured on an M5 with nothing else on the GPU), CUDA or CPU on Linux — the CPU is supported but unmeasured | Serbian — nine narrators, every word timed (a 305 MB download from the picker) |
 | macOS voices | CPU, ~25x realtime | Fast drafts, many languages, Mac only |
 | Cartesia, ElevenLabs | Their servers, billed per character | A slow machine, or a language no local engine reads |
 
@@ -301,13 +304,13 @@ Jobs run through [Graphile Worker](https://github.com/graphile/worker) in seven 
 <details>
 <summary><b>TTS engines and sync maps</b></summary>
 
-**Local, GPU-accelerated via MPS/Metal:** [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (English, French, Spanish, Italian, Brazilian Portuguese, Hindi, Mandarin), and Meta MMS Bulgarian. **Local, CPU:** BgTTS-38M V2 and Piper for Bulgarian, Pocket TTS.
+**Local, GPU-accelerated via MPS/Metal:** [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (English, French, Spanish, Italian, Brazilian Portuguese, Hindi, Mandarin), Meta MMS Bulgarian, and the Serbian StyleTTS2-76M narrators. **Local, CPU:** BgTTS-38M V2 and Piper for Bulgarian, Pocket TTS.
 
 **Local, CPU:** [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) from Kyutai (100M params, ~12x realtime, 26 built-in voices, optional voice cloning from a ~20s sample), and every installed macOS system voice (via `say`, free and ~25x realtime).
 
 **Cloud, optional:** [Cartesia](https://cartesia.ai) Sonic (`CARTESIA_API_KEY`) and [ElevenLabs](https://elevenlabs.io) (`ELEVENLABS_API_KEY`, whose free tier is 10,000 characters a month — synthesis checks what is left and refuses before spending rather than stopping halfway).
 
-During synthesis the server keeps a text↔audio timing map (`chNNN.sync.json`) next to each chapter's M4A — per chunk always, and per word where the engine reports it (Kokoro and Piper from their own phoneme durations — in every language Kokoro reads except Mandarin — BgTTS from its own cross-attention, loudkit from its generator's self-attention, Cartesia from `add_timestamps`, ElevenLabs from its character alignment). That map powers the web UI's read-along player and the synced EPUB export — and once it is written, the worker deletes the intermediate chunk WAVs to reclaim disk (`pnpm --filter server cleanup:chunks` sweeps leftovers from older runs).
+During synthesis the server keeps a text↔audio timing map (`chNNN.sync.json`) next to each chapter's M4A — per chunk always, and per word where the engine reports it (Kokoro and Piper from their own phoneme durations — in every language Kokoro reads except Mandarin — BgTTS from its own cross-attention, loudkit from its generator's self-attention, the Serbian StyleTTS2 narrators from their per-phoneme durations aligned to the words, Cartesia from `add_timestamps`, ElevenLabs from its character alignment). That map powers the web UI's read-along player and the synced EPUB export — and once it is written, the worker deletes the intermediate chunk WAVs to reclaim disk (`pnpm --filter server cleanup:chunks` sweeps leftovers from older runs).
 
 </details>
 
@@ -346,16 +349,16 @@ data/previews/                    Voice preview M4As
 <details>
 <summary><b>Models: what downloads when</b></summary>
 
-- Every TTS/extraction subprocess runs with `HF_HUB_OFFLINE=1`, so models never download at synthesis time. `pnpm run setup` caches only what the core path needs — **Kokoro-82M, ~350 MB**. The heavy optional bundles arrive at the doorway of the feature that needs them, with a size and a button: **Marker/Surya 5.1 GB** (full extraction), **BGE-M3 4.3 GB** (library search and chat), **Bulgarian narrators 1.2 GB**. `WITH_ALL_MODELS=1 pnpm run setup` fetches everything up front instead — setup used to do that unconditionally, which meant ~15 GB and an hour before the app could open a page.
+- Every TTS/extraction subprocess runs with `HF_HUB_OFFLINE=1`, so models never download at synthesis time. `pnpm run setup` caches only what the core path needs — **Kokoro-82M, ~350 MB**. The heavy optional bundles arrive at the doorway of the feature that needs them, with a size and a button: **Marker/Surya 5.1 GB** (full extraction), **BGE-M3 4.3 GB** (library search and chat), **Bulgarian narrators 1.2 GB**, **Serbian narrators 305 MB**. `WITH_ALL_MODELS=1 pnpm run setup` fetches everything up front instead — setup used to do that unconditionally, which meant ~15 GB and an hour before the app could open a page.
 - `scripts/models.py --status` lists the bundles and what is cached; `--download <id>` fetches one; `--capabilities` reports whether CUDA is usable, which decides marker's device on Linux. A `.models-missing` file at the repo root (one bundle id per line) makes the app pretend those are absent — the only sane way to work on a download gate without deleting gigabytes.
 - The first PDF/EPUB export downloads a rendering browser (~350 MB) into the Vivliostyle cache. In the packaged app the Vivliostyle CLI itself (~230 MB of npm packages) is installed at that same moment, into `VIVLIOSTYLE_DIR` — a compiled binary has no `node_modules` to resolve it from.
 - Python dependencies are a **uv project**: `pyproject.toml` + `uv.lock` at the repo root, installed with `uv sync --frozen` (setup fetches `uv` into `.uv/` if it is missing). 166 packages resolve in under two seconds and install in about thirteen. The one `[tool.uv] override-dependencies` entry is Pillow, which marker and surya still cap below what closes its advisories.
 - **Pocket TTS** runs in its own Python env (`.venv-pocket`) because it needs numpy 2.x while the marker/kokoro stack is pinned to 1.26. `pnpm run setup` builds both. It is CPU-only by design — it leaves the GPU free for Kokoro and search — and has no speed parameter, so the UI disables the slider.
 - Piper, BgTTS-38M and loudkit run in envs of their own too (`.venv-piper`, `.venv-bgtts`, `.venv-loudkit`): Piper needs onnxruntime and numpy 2, BgTTS's codec needs a torchaudio older than the main env's torch, loudkit caps numpy below 2.4. The Mac app and the Docker image install Piper themselves; BgTTS and loudkit are built from the voice picker's *Download and set up* card, on a Mac or a source checkout (not in Docker).
-- The Bulgarian-capable narrators are BgTTS-38M V2 (three voices), Piper `Dimitar`, `MMS Bulgarian (Meta)`, the macOS `Daria` system voice, and the Bulgarian voices from Cartesia and ElevenLabs. The local model narrators run at fixed speed (UI disables the slider) except Piper; macOS and the cloud engines support the speed control.
+- The Bulgarian-capable narrators are BgTTS-38M V2 (three voices), Piper `Dimitar`, `MMS Bulgarian (Meta)`, the macOS `Daria` system voice, and the Bulgarian voices from Cartesia and ElevenLabs. The Serbian narrators are the nine preset voices of StyleTTS2-76M (`sr-styletts2:dragana` first) — fixed speed, like MMS and BgTTS — and Croatian reads with the macOS `Lana` voice. The local model narrators run at fixed speed (UI disables the slider) except Piper; macOS and the cloud engines support the speed control.
 - Best Kokoro voices: `af_heart` (A tier), `af_bella` (A- tier), `bf_emma` (B- tier).
 
-**Voice licensing.** `facebook/mms-tts-bul` is licensed `CC-BY-NC-4.0`. Pocket TTS built-in voices are embeddings of real recordings under mixed licenses: most are CC0 or CC BY 4.0, but `cosette` and `jean` are **CC BY-NC 4.0 (non-commercial only)** and `estelle`'s provenance is unverified. Each voice shows its license in the picker. This is irrelevant while Libratory is noncommercial (see [LICENSE.md](LICENSE.md)) — it matters if you ever sell audio made with it. Details in [docs/tts-licensing.md](docs/tts-licensing.md).
+**Voice licensing.** `facebook/mms-tts-bul` is licensed `CC-BY-NC-4.0`. Pocket TTS built-in voices are embeddings of real recordings under mixed licenses: most are CC0 or CC BY 4.0, but `cosette` and `jean` are **CC BY-NC 4.0 (non-commercial only)** and `estelle`'s provenance is unverified. The Serbian StyleTTS2-76M model is Apache-2.0 for weights and release code, MIT for the StyleTTS2-derived code, CC-BY-4.0 for the training data; its nine voices ship with the model, and the vendored code with its licences travels in `scripts/sr_styletts2/`. Each voice shows its license in the picker. This is irrelevant while Libratory is noncommercial (see [LICENSE.md](LICENSE.md)) — it matters if you ever sell audio made with it. Details in [docs/tts-licensing.md](docs/tts-licensing.md).
 
 </details>
 

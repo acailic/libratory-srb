@@ -70,6 +70,23 @@ product, the upside is two extra voices out of 26.
   Only English has been checked by ear upstream; treat the other languages as experimental.
 - No voice cloning or enrollment is wired in (the enrollment checkpoint is not downloaded).
 
+## StyleTTS2-76M Serbian (`sr-styletts2:`) — shipped 2026-12-25, read from the release
+
+- **Weights, voice presets and release code**: Apache-2.0 (© 2026 Viktor Skliznev,
+  `adlinga/styletts2-76m-serbian`, pinned revision `5b451e8a938f94b4c38b6158fc72be74c67a0a09`).
+  The StyleTTS2-derived inference code is MIT (`LICENSE-StyleTTS2`); the training data is
+  CC-BY-4.0. `NOTICE` travels with the vendored code in `scripts/sr_styletts2/`. The weights are
+  never redistributed — they download at the pinned revision, from the picker's Serbian pane. The
+  release code is vendored under Apache-2.0 with its `LICENSE` and `NOTICE`, and every local
+  change is listed in the README beside it.
+- **Voices**: the nine preset voices ship with the model at no extra terms (Dragana, Fisherman,
+  Businessman, Student, Vendor, Librarian, Girl, Instructor, Presenter). No voice cloning is
+  wired in. Phonemisation runs through espeak-ng, loaded into the narrator's Python process
+  through `espeakng-loader` (GPL-3.0 code and data), as Kokoro's English phonemiser and Piper load
+  it — the narrator script is a subprocess of the server, so espeak never links into the app's
+  own code.
+- **Output**: no restriction on generated audio beyond the licences above.
+
 ## Other engines — NOT verified, check before relying on any of this
 
 - **Kokoro** (`kokoro:`) — believed Apache-2.0 weights, unverified in this pass.
