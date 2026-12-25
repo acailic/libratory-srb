@@ -27,8 +27,10 @@ export function normalizeForTts(text: string, options: { preserveVerse?: boolean
   // Remove bare URLs, and the bracket a book wraps them in — a lone < is read as a word
   out = out.replace(/<?https?:\/\/\S+/g, "");
 
-  // Rejoin hyphenated line breaks: "con-\n" → "con"
-  if (!options.preserveVerse) out = out.replace(/(\w)-\n(\w)/g, "$1$2");
+  // Rejoin hyphenated line breaks: "con-\n" → "con". Word characters in the Unicode sense —
+  // \w is ASCII-only, so no Cyrillic letter and none of č ć š ž đ ever matched — with only
+  // spaces or tabs allowed around the break, so a paragraph break still keeps its paragraphs.
+  if (!options.preserveVerse) out = out.replace(/([\p{L}\p{N}_])[ \t]*-\r?\n[ \t]*([\p{L}\p{N}_])/gu, "$1$2");
 
   // Collapse multiple blank lines into one
   out = out.replace(/\n{3,}/g, "\n\n");

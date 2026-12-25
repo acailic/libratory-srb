@@ -48,6 +48,19 @@ describe("normalizeForTts", () => {
     expect(normalizeForTts("con-\ntinue")).toBe("continue");
   });
 
+  it("rejoins hyphenated line breaks in Cyrillic, which \\w never matched", () => {
+    expect(normalizeForTts("крај-\nњегов")).toBe("крајњегов");
+  });
+
+  it("rejoins hyphenated line breaks around the letters Serbian and Croatian add to Latin", () => {
+    expect(normalizeForTts("po-\nčeti")).toBe("početi");
+    expect(normalizeForTts("raz-\nđe")).toBe("razđe");
+  });
+
+  it("leaves a hyphen where a word character does not sit on both sides of the break", () => {
+    expect(normalizeForTts("a -\n- b")).toBe("a -\n- b");
+  });
+
   it("collapses multiple blank lines", () => {
     expect(normalizeForTts("A\n\n\n\n\nB")).toBe("A\n\nB");
   });

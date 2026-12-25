@@ -112,7 +112,7 @@ export function previewFileBase(voice: string, language: string | null = null): 
 // A preview in a language other than the voice's own is only asked for where the voice reads it
 // without being made for it — today, ElevenLabs. Every other engine reads one language per voice.
 export function previewLanguageFor(voice: string, requested: string | undefined): string | null {
-  if (!requested || !(requested in PREVIEW_TEXT_BY_LANGUAGE)) return null;
+  if (!requested || !(Object.hasOwn(PREVIEW_TEXT_BY_LANGUAGE, requested) || Object.hasOwn(ADDED_PREVIEW_TEXT_BY_LANGUAGE, requested))) return null;
   return parseTtsVoice(voice).engine === "elevenlabs" ? requested : null;
 }
 
