@@ -109,10 +109,12 @@ the Latin spelling gave audio of identical length and peak. The CPU is supported
 the plan publishes no CPU figure; Task 6's first-run step prints the versions and the figures
 again, and Task 9's table names them.
 
-**The 20.3× did not survive measurement.** It was one short passage, warm. Task 9's run
-(2026-12-25, alone on the GPU, an Apple M5) speaks 637 chunks through the narrator's whole chain
-and lands at 10.2× and 11.0× over the two long passages, 12.0–14.3× over the short ones and 9.0× on
-the first passage with the warm-up. Those are the figures the README carries (~10–11×).
+**The 20.3× did not survive measurement.** It was one short passage, warm. Task 9's runs
+(2026-12-25, alone on the GPU, an Apple M5) speak every chunk of eight passages through the
+narrator's whole chain and land at 10.2–12.8× over the two long passages and 8.8–14.3× across all
+eight. The factor follows how full the chunks are, not how long a passage is — a chunk costs
+0.6–0.8 s whatever it holds — and it moves by a point or two with the machine's load. Those are the
+figures the README carries (about 10–13×).
 
 The resolved decisions below are already taken — plan them, do not reopen them: pause 250 ms
 between chunks; seed `SEED + chunk index` (1-based, as the loop numbers chunks) so a resumed run
@@ -244,8 +246,20 @@ claim about the narrator's loop did not reproduce — `chunk_words` answers one 
 token, and the page's `kg` took the time of "kg" — and became a smaller change: the rewrite now
 reports which written tokens every rewritten token came from (`rewrite_tokens`), so the narrator
 aligns on the text the voice was given and folds the times back onto the page's own words (Task 6).
-This section carries the final code; the contract in full is the module's docstrings and the two
-test files.
+
+**Corrected a third time 2026-12-25, after the second review of the rewritten guard.** Its one
+Important finding was in the real-phonemiser file: four of the six hazards asserted only that the
+reading as written differed from the reading after the guard, and a `None` passes that. The
+exponent that is silent, the digit that vanishes and the digraph that loses its ž are pinned on
+the phones themselves now, each against a reference. The Minors went with them: two superscript
+runs sharing a key hid one of their changes in the notice (both speak now, and the same change is
+still said once); a signed run after three letters (`мол⁻¹`) and a run a letter follows directly
+(`sin²x`) were dropped as footnote markers; a match spanning two written tokens (`25 ° C`) gave
+the second no time — `emit` records every written token in its range now; the property case over
+the corpus was tautological and asserts the contract's invariants instead; five comments and
+docstrings no longer matched the measurements; two casts became a type guard and a typed literal;
+a `\r\n` line end did not join the soft-hyphen word. This section carries the final code; the
+contract in full is the module's docstrings and the two test files.
 
 **Files:**
 - Create: `scripts/sr_styletts2/__init__.py`
@@ -291,6 +305,57 @@ data = json.load(sys.stdin)
 
 function protect(text: string): unknown {
   return guard(`print(json.dumps({"out": protect(data["text"])}))`, { text }).out;
+}
+
+// The property case's record, checked by a small guard instead of a cast.
+interface PropertyEntry {
+  tokens: [string, number[]][];
+  joined: string;
+  protect: string;
+}
+
+function isPropertyRecord(value: unknown): value is Record<string, PropertyEntry> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  return Object.values(value).every((entry) => {
+    if (typeof entry !== "object" || entry === null) return false;
+    const record = entry as { tokens?: unknown; joined?: unknown; protect?: unknown };
+    if (typeof record.joined !== "string" || typeof record.protect !== "string" || !Array.isArray(record.tokens)) {
+      return false;
+    }
+    return record.tokens.every((pair) => {
+      if (!Array.isArray(pair) || pair.length !== 2) return false;
+      const [token, sources] = pair;
+      return (
+        typeof token === "string" &&
+        Array.isArray(sources) &&
+        sources.every((index) => typeof index === "number")
+      );
+    });
+  });
+}
+
+// The contract's invariants over one rewritten text: every source index inside the text's own
+// words, every sources list ascending without duplicates, no token empty or holding whitespace.
+function invariantProblems(text: string, tokens: [string, number[]][]): string[] {
+  const problems: string[] = [];
+  // text.split() as Python splits it: on whitespace runs, none at the ends — JS's bare split()
+  // returns the whole string, so the words come out of a trimmed whitespace split
+  const trimmed = text.trim();
+  const words = trimmed === "" ? 0 : trimmed.split(/\s+/).length;
+  for (const [token, sources] of tokens) {
+    if (token === "") problems.push("empty token");
+    if (/\s/.test(token)) problems.push(`token with whitespace: ${JSON.stringify(token)}`);
+    let previous = -1;
+    for (const index of sources) {
+      if (!Number.isInteger(index) || index < 0 || index >= words) {
+        problems.push(`source ${index} outside 0..${words - 1}`);
+      } else if (index <= previous) {
+        problems.push(`sources not ascending: ${previous} then ${index}`);
+      }
+      previous = index;
+    }
+  }
+  return problems;
 }
 
 describe("text_guard.protect", () => {
@@ -364,6 +429,13 @@ print(json.dumps({"latin": sorted(g.SERBIAN_LATIN), "cyrillic": sorted(g.SERBIAN
     expect(protect("10⁻³")).toBe("10 na minus 3"); // ⁻ directly before the digits is the sign
     expect(protect("Cl⁻")).toBe("Cl minus"); // without digits it is a sign word
     expect(protect("Na⁺")).toBe("Na plus");
+    expect(protect("мол⁻¹")).toBe("мол na minus 1"); // a signed run is never a footnote marker
+    expect(protect("min⁻¹")).toBe("min na minus 1"); // mol⁻¹ and min⁻¹ keep their "per"
+    expect(protect("sin²x")).toBe("sin na kvadrat x"); // a run before a letter is a square, not a footnote
+    expect(protect("cos²α")).toBe("cos na kvadrat α"); // α stays: the phonemiser reads it "alfa"
+    expect(protect("књизи²")).toBe("књизи"); // nothing lettered follows: still a footnote marker
+    expect(protect("књизи² је")).toBe("књизи је");
+    expect(protect("2024²")).toBe("2024 na kvadrat"); // after a digit it stays an exponent
     expect(protect("H₂O")).toBe("H2O"); // subscripts unchanged
   });
 
@@ -388,6 +460,7 @@ print(json.dumps({"latin": sorted(g.SERBIAN_LATIN), "cyrillic": sorted(g.SERBIAN
     expect(protect("Schwei\u00ad \n  draht")).toBe("Schweidraht");
     expect(protect("ку\u00ad\n\nћа")).toBe("ку ћа"); // a blank line is a break, not a split word
     expect(protect("ку\u00ad ћа")).toBe("ку ћа"); // a space, not a line end
+    expect(protect("ку\u00ad\r\nћа")).toBe("кућа"); // a CRLF line end is one line end
     expect(protect("Schwei\u00addraht")).toBe("Schweidraht"); // no line end: it only disappears
   });
 
@@ -435,6 +508,7 @@ print(json.dumps({"out": out}))`,
     expect(protect("a ≠ b")).toBe("a nije jednako b");
     expect(protect("a ≤ b")).toBe("a manje ili jednako b");
     expect(protect("a ≥ b")).toBe("a veće ili jednako b");
+    expect(protect("5⁼3")).toBe("5 jednako 3"); // ⁼, like ⁺ and ⁻
   });
 
   it("maps Cyrillic letters outside the alphabet by sound, keeping case, and drops the signs", () => {
@@ -471,7 +545,10 @@ print(json.dumps({"out": out}))`,
 
   it("collapses whitespace runs into one space with none at either end", () => {
     expect(protect("a\nb")).toBe("a b"); // control whitespace is still whitespace
+    expect(protect("a\r\nb")).toBe("a b");
     expect(protect("  Здраво   свете  ")).toBe("Здраво свете");
+    expect(protect("")).toBe("");
+    expect(protect("  \t\n")).toBe("");
   });
 });
 
@@ -499,6 +576,14 @@ describe("text_guard.rewrite_tokens", () => {
       ["šećera.", [4]],
     ]);
     expect(tokens("😀 ауто")).toEqual([["ауто", [1]]]); // a dropped token is in no list
+    // A match spanning two written tokens gives both to every piece, so page_words' joined-halves
+    // rule gives each written token the whole of it
+    expect(tokens("25 ° C")).toEqual([
+      ["25", [0]],
+      ["stepeni", [1, 2]],
+      ["Celzijusa", [1, 2]],
+    ]);
+    expect(tokens("25°C")).toEqual([["25", [0]], ["stepeni", [0]], ["Celzijusa", [0]]]); // glued: one owner
     expect(tokens("ку\u00ad\nћа")).toEqual([["кућа", [0, 1]]]); // C5 joins the two halves
     expect(tokens("Књига  је\nна столу.")).toEqual([
       ["Књига", [0]],
@@ -513,7 +598,12 @@ describe("text_guard.rewrite_tokens", () => {
     expect(tokens("* * *")).toEqual([["*", [0]], ["*", [1]], ["*", [2]]]);
   });
 
-  it("protect is exactly the join of the tokens, over the file's other inputs", () => {
+  it("gives no tokens for empty and whitespace-only text", () => {
+    expect(tokens("")).toEqual([]);
+    expect(tokens("  \t\n")).toEqual([]);
+  });
+
+  it("protect is exactly the join of the tokens, and every token honours the contract, over the file's other inputs", () => {
     const texts = [
       "АБВ абв Ѕѕ ABC abc Čč Ćć Dždž Đđ Šš Žž 12,5% € 3 + 4 — крв.",
       "−5 − 3",
@@ -566,13 +656,29 @@ describe("text_guard.rewrite_tokens", () => {
       `out = {}
 for text in data["texts"]:
     tokens = rewrite_tokens(text)
-    out[text] = [" ".join(t for t, _ in tokens), protect(text)]
+    out[text] = {"tokens": tokens, "joined": " ".join(t for t, _ in tokens), "protect": protect(text)}
 print(json.dumps(out))`,
       { texts },
-    ) as Record<string, [string, string]>;
-    for (const [text, [joined, protected_]] of Object.entries(r)) {
-      expect(joined, text).toBe(protected_);
+    );
+    if (!isPropertyRecord(r)) throw new Error("the guard's record does not have the expected shape");
+    for (const [text, entry] of Object.entries(r)) {
+      expect(entry.joined, text).toBe(entry.protect);
+      expect(invariantProblems(text, entry.tokens), text).toEqual([]);
     }
+  });
+
+  it("the invariant helper reports a hand-made broken structure", () => {
+    expect(invariantProblems("Здраво свете", [["Здраво", [0]], ["свете", [1]]])).toEqual([]);
+    expect(invariantProblems("Здраво свете", [["Здраво", [2]]])).toEqual([
+      "source 2 outside 0..1",
+    ]);
+    expect(invariantProblems("Здраво свете", [["Здраво", [1, 0]]])).toEqual([
+      "sources not ascending: 1 then 0",
+    ]);
+    expect(invariantProblems("Здраво свете", [["", [0]]])).toEqual(["empty token"]);
+    expect(invariantProblems("Здраво свете", [["Здраво свете", [0]]])).toEqual([
+      'token with whitespace: "Здраво свете"',
+    ]);
   });
 });
 
@@ -634,9 +740,22 @@ print(json.dumps({"rewritten": rewritten}))
     expect(notice("књизи² и ³")).toBe("² dropped, ³ dropped");
     expect(notice("10⁴")).toBe("⁴→na 4");
     expect(notice("10⁻³")).toBe("⁻→na minus, ³→3");
+    expect(notice("мол⁻¹")).toBe("⁻→na minus, ¹→1");
+    expect(notice("sin²x")).toBe("²→na kvadrat");
+    expect(notice("cos²α")).toBe("²→na kvadrat");
+    // Two runs share a key and both speak, merged by code point, equal keys in occurrence order
+    expect(notice("књизи² је м²")).toBe("² dropped, ²→na kvadrat");
+    expect(notice("м² је књизи²")).toBe("²→na kvadrat, ² dropped");
+    expect(notice("Cl⁻ и 10⁻³")).toBe("⁻→minus, ⁻→na minus, ³→3");
+    expect(notice("10⁻³ и Cl⁻")).toBe("⁻→na minus, ³→3, ⁻→minus");
+    // The same change twice is said once, as every other change is
+    expect(notice("м² и км²")).toBe("²→na kvadrat");
+    expect(notice("¹ и ¹")).toBe("¹ dropped");
     expect(notice("(²")).toBe("² dropped");
     expect(notice("ку\u00adћа")).toBe("SOFT HYPHEN dropped"); // a character that does not print is named
     expect(notice("ку\u00ad\nћа")).toBe("SOFT HYPHEN dropped"); // the join is named too
+    expect(notice("ку\u00ad\r\nћа")).toBe("SOFT HYPHEN dropped"); // the CRLF join names the hyphen, like the LF one
+    expect(notice("5⁼3")).toBe("⁼→jednako");
     expect(notice("1½ kg")).toBe("½→i po");
     expect(notice("2 ¼ шоље")).toBe("¼→i jedna četvrtina");
     expect(notice("ⅷ")).toBe("ⅷ→VIII");
@@ -801,6 +920,7 @@ if (!g2pReady) {
 interface HazardOutcome {
   refused: boolean;
   spokenAsWritten: string | null;
+  phonesAsWritten: string | null;
   spoken: string | null;
   pieces: boolean;
   error: string | null;
@@ -816,6 +936,7 @@ interface GuardRun {
   star: [string[], string, string, boolean];
   bothScripts: [[string, string, string], [string, string, string]];
   hazards: Record<string, HazardOutcome>;
+  reference: Record<string, string>;
 }
 
 // One SerbianG2P for the whole file: the guard's read is exactly what the narrator's wraps —
@@ -826,6 +947,7 @@ import json, sys
 sys.path.insert(0, ${JSON.stringify(scriptPath(""))})
 from sr_styletts2.prepare_serbian_tts_g2p import SerbianG2P
 from sr_styletts2.text_guard import speakable
+from sr_styletts2.timings import to_ipa
 g2p = SerbianG2P()
 calls = []
 def read(value):
@@ -857,13 +979,20 @@ out["bothScripts"] = [
     list(speakable("Књига је на столу.", read)),
     list(speakable("Knjiga je na stolu.", read)),
 ]
-# The measured hazards: what the phonemiser does with the text as written, and what the guard
-# makes of it.
+# The measured hazards: what the phonemiser does with the text as written — the text it speaks
+# and its phones — and what the guard makes of it. The reference phones are the clean readings
+# the as-written ones are judged against ("10" alone, the word alone, Div, Dživ, kuća, ku ća).
+out["reference"] = {
+    text: to_ipa(g2p.phonemize_transcript(text, {}))
+    for text in ["10", "године", "Div", "Dživ", "kuća", "ku ća"]
+}
 out["hazards"] = {}
 for text in data["hazards"]:
-    entry = {"refused": refuses(text), "spokenAsWritten": None, "spoken": None, "pieces": False, "error": None}
+    entry = {"refused": refuses(text), "spokenAsWritten": None, "phonesAsWritten": None,
+             "spoken": None, "pieces": False, "error": None}
     try:
         entry["spokenAsWritten"] = g2p.spoken_text(text)
+        entry["phonesAsWritten"] = to_ipa(g2p.phonemize_transcript(text, {}))
     except Exception:
         pass
     try:
@@ -886,9 +1015,18 @@ describe.skipIf(!g2pReady)("text_guard against the real phonemiser", () => {
   const refusing = ["−5 °C.", "½ kg брашна", "¼ шоље", "⅓ литра", "±5 метара", "≈ 5", "a ≠ b", "ß", "5−3"];
   const spokenCases = ["25°C", "2×3", "10÷2", "1½ kg", "№5", "глава Ⅷ", "ﬁlm је добар.", "😀 ауто", "Краљиць"];
   const hazards = ["donʼt", "10⁻³", "٣ године", "Ǳив", "Na⁺", "ку\u00ad\nћа"];
-  const r = g2pReady
+  const r: GuardRun = g2pReady
     ? guard({ refusing, spokenCases, hazards })
-    : ({} as GuardRun);
+    : {
+        refuses: {},
+        pieces: {},
+        spoken: {},
+        notice: {},
+        star: [[], "", "", true],
+        bothScripts: [["", "", ""], ["", "", ""]],
+        hazards: {},
+        reference: {},
+      };
 
   it("is refused by the phonemiser as written, and speaks after the guard", () => {
     for (const text of refusing) {
@@ -959,15 +1097,30 @@ describe.skipIf(!g2pReady)("text_guard against the real phonemiser", () => {
     const h = r.hazards;
     expect(h["donʼt"]?.refused, "the typographic apostrophe is refused as written").toBe(true);
     expect(h["donʼt"]?.spoken, "an apostrophe after the guard").toBe("don't");
-    expect(h["10⁻³"]?.spokenAsWritten, "the exponent had no phones").not.toBe(h["10⁻³"]?.spoken);
+    // The exponent is silent as written: the same spoken text and the same phones as "10" alone
+    expect(h["10⁻³"]?.spokenAsWritten, "the exponent as written reads the number alone").toBe("deset⁻³");
+    expect(h["10⁻³"]?.phonesAsWritten, "the exponent adds no phone as written").toBe(r.reference?.["10"]);
+    expect(r.reference?.["10"], "the number alone, in phones").toBe("dˈɛsɛt");
     expect(h["10⁻³"]?.spoken, "a signed exponent after the guard").toBe("deset na minus tri");
-    expect(h["٣ године"]?.spokenAsWritten, "the digit was silent").not.toBe(h["٣ године"]?.spoken);
+    // The Arabic digit is silent as written: the same spoken text and the same phones as the word alone
+    expect(h["٣ године"]?.spokenAsWritten, "the digit is silent as written").toBe("٣ godine");
+    expect(h["٣ године"]?.phonesAsWritten, "the digit adds no phone as written").toBe(r.reference?.["године"]);
+    expect(r.reference?.["године"], "године alone, in phones").toBe("ɡˈodɪnɛ");
     expect(h["٣ године"]?.spoken, "an Arabic digit after the guard").toBe("tri godine");
-    expect(h["Ǳив"]?.spokenAsWritten, "the digraph was letter names").not.toBe(h["Ǳив"]?.spoken);
+    // The digraph loses its ž as written: read "Div", not the letter names its form DZ gives
+    expect(h["Ǳив"]?.spokenAsWritten, "the digraph as written is read Div").toBe("Ǳiv");
+    expect(h["Ǳив"]?.phonesAsWritten, "the digraph loses its ž as written").toBe(r.reference?.["Div"]);
+    expect(r.reference?.["Div"], "Div, in phones").toBe("dˈiv");
+    expect(h["Ǳив"]?.phonesAsWritten, "and is not the letter names").not.toBe(r.reference?.["Dživ"]);
     expect(h["Ǳив"]?.spoken, "the Serbian digraph after the guard").toBe("Dživ");
     expect(h["Na⁺"]?.refused, "eSpeak reads the sign as written").toBe(false);
+    expect(h["Na⁺"]?.spokenAsWritten, "the sign is read as written").toBe("Na⁺");
     expect(h["Na⁺"]?.spoken, "a sign word after the guard").toBe("Na plus");
-    expect(h["ку\u00ad\nћа"]?.spokenAsWritten, "two words as written").not.toBe(h["ку\u00ad\nћа"]?.spoken);
+    // Two words as written: the soft hyphen is a word of its own, not the join the guard makes
+    expect(h["ку\u00ad\nћа"]?.spokenAsWritten, "two words as written").toBe("ku\u00ad ća");
+    expect(h["ку\u00ad\nћа"]?.phonesAsWritten, "two words as written, in phones").toBe(r.reference?.["ku ća"]);
+    expect(r.reference?.["ku ća"], "ku ća, in phones").toBe("kˈu ʨˈa");
+    expect(h["ку\u00ad\nћа"]?.phonesAsWritten, "and not the one word").not.toBe(r.reference?.["kuća"]);
     expect(h["ку\u00ad\nћа"]?.spoken, "a word split at a line end after the guard").toBe("kuća");
   });
 });
@@ -997,7 +1150,9 @@ names aloud become their words, a typographic minus becomes the word or the hyph
 dressed as symbols and digits outside ASCII take their plain form, a word the typesetter split
 at a line end with a soft hyphen is joined, a superscript run is read as the footnote marker,
 the exponent or the furniture it is, letters outside the two Serbian alphabets map by sound or
-spelling (or lose their marks), and what is neither a letter the tables claim nor something the
+spelling (or lose their marks), the two modifier letters that are apostrophes become ', and the
+rest of the modifier letters are dropped — the voice reads them as their code point's digits or
+refuses them. What is neither a letter the tables claim nor something the
 voice already reads — emoji, pictographs, marks, format characters — is dropped. What changed is
 reported as a notice; when a sentence still cannot be spoken, Unspeakable fails the chapter
 naming it — as written where the rewrite left every sentence alone. Nothing is skipped silently.
@@ -1026,7 +1181,9 @@ CYRILLIC_BY_SOUND = {
     "є": "је", "і": "и", "ї": "ји", "ґ": "г", "ў": "у", "ѓ": "ђ", "ќ": "ћ", "ѣ": "е", "ѳ": "ф", "ѵ": "и",
 }
 # The two modifier letters that are apostrophes: U+02BC is what many fonts produce for '
-# (donʼt) and U+02BB is the ʻokina (Hawaiʻi) — the phonemiser refuses both as written.
+# (donʼt) — the phonemiser refuses it as written — and U+02BB is the ʻokina (Hawaiʻi), which
+# it does not refuse but reads as its code point's digits (donʻt → "d o n slovo dva be be t",
+# measured), so both are mapped to '.
 _MODIFIER_APOSTROPHE = {"ʼ": "'", "ʻ": "'"}
 # Latin letters a Serbian page can pick up from a name or a quotation, by their nearest Serbian
 # spelling. Both cases are spelled out, so case survives the mapping.
@@ -1036,8 +1193,9 @@ LATIN_BY_SPELLING = {
     "ħ": "h", "Ħ": "H", "ǆ": "dž", "Ǆ": "Dž", "ǅ": "Dž", "ǉ": "lj", "Ǉ": "Lj", "ǈ": "Lj",
     "ǌ": "nj", "Ǌ": "Nj", "ǋ": "Nj",
     # Both digraph blocks — U+01C4–U+01C6 and the one Serbian and Croatian typography actually
-    # uses, U+01F1–U+01F3 (U+01F2 reaches "Dž" through its compatibility form, but U+01F1 took
-    # that path to "DZ", which eSpeak reads as the letter names "de ze").
+    # uses, U+01F1–U+01F3. As written, unnormalised, the digraph loses its ž: eSpeak reads both
+    # Ǳив and ǲив as "Div". NFKC takes U+01F1 to "DZ", which it reads as the letter names
+    # "de ze", and U+01F2 to "Dz", which it reads ʥ — the table sends both to "Dž".
     "ǳ": "dž", "Ǳ": "Dž",
     # ẞ is not here: it doubles by its neighbours — SS in a word written in capitals, ss
     # otherwise — decided in _guarded where the text is at hand.
@@ -1046,8 +1204,9 @@ LATIN_BY_SPELLING = {
 # "stepen".
 _DEGREES = re.compile(r"°\s*([CFcf])(?![A-Za-z0-9])|℃|℉")
 _DEGREE_WORDS = {"c": "stepeni Celzijusa", "f": "stepeni Farenhajta"}
-# The line end a soft hyphen may sit at: spaces or tabs, one newline, spaces or tabs.
-_LINE_END = re.compile(r"[ \t]*\n[ \t]*")
+# The line end a soft hyphen may sit at: spaces or tabs, one newline (a CRLF pair included),
+# spaces or tabs.
+_LINE_END = re.compile(r"[ \t]*\r?\n[ \t]*")
 # Vulgar fractions eSpeak refuses, by the words a Serbian reader says. ↉ has none: dropped.
 _FRACTION_WORDS = {
     "½": "pola", "¼": "jedna četvrtina", "¾": "tri četvrtine", "⅓": "jedna trećina",
@@ -1059,10 +1218,10 @@ _FRACTION_WORDS = {
 _DROPPED_FRACTION = "↉"
 _SUPERSCRIPT_WORDS = {"²": "na kvadrat", "³": "na kub"}
 # The superscript digits' plain values. A run of them is a footnote marker after three or more
-# letters (lib/normalizer.ts strips no superscript, so књига² reached the voice as "knjiga na
-# kvadrat" and књига¹ as "knjiga jedan" — both measured), an exponent in a quantity — after a
-# digit, after one or two letters (м², см², km²) or after a closing bracket — and page
-# furniture anywhere else, dropped.
+# letters (lib/normalizer.ts strips no superscript, so књига² reached the voice as "knjiga dva"
+# and књига¹ as "knjiga jedan" — both measured; књизи² behaves the same), an exponent in a
+# quantity — after a digit, after one or two letters (м², см², km²), after a closing bracket,
+# directly before a letter, or when signed — and page furniture anywhere else, dropped.
 _SUPERSCRIPT_VALUE = {ch: str(value) for value, ch in enumerate("⁰¹²³⁴⁵⁶⁷⁸⁹")}
 _SUBSCRIPT_DIGITS = set("₀₁₂₃₄₅₆₇₈₉")
 # Signs a Serbian reader names aloud — eSpeak refuses some (±, ≈, ≠, and a lone ⁻) and goes
@@ -1139,7 +1298,9 @@ def _plain_number(ch):
 def _resolve_letter(ch):
     """A letter's replacement: the apostrophes, then the tables; else its compatibility form
     without its marks, every resulting letter resolved again until it stops changing; None keeps
-    the letter as written and leaves it to the phonemiser (Ω, 中文)."""
+    the letter as written and leaves it to the phonemiser (Ω, 中文) — except a modifier letter
+    (Lm), which the walk drops and names in the notice (ˊ dropped, ˆ dropped); only the two
+    apostrophes among the modifier letters are mapped, first of all."""
     if ch in _MODIFIER_APOSTROPHE:
         return _MODIFIER_APOSTROPHE[ch]
     if ch in CYRILLIC_BY_SOUND:
@@ -1192,7 +1353,7 @@ def _guarded(text):
     """(the protected tokens with the written tokens each was made from, the notice's report).
 
     The contract's rules, in this order. Every rule emits through the local `emit`, which
-    records beside the text the written token (`text.split()` numbering) the emitted characters
+    records beside the text the written tokens (`text.split()` numbering) the emitted characters
     came from — so a word the rules insert belongs to the token that carries its mark.
     """
     text = unicodedata.normalize("NFC", text)
@@ -1210,14 +1371,27 @@ def _guarded(text):
                 at_space = False
             owner_of.append(token)
     out = []  # the pieces of the protected text
-    owners = []  # per piece: the written token its characters came from, None for whitespace
+    owners = []  # per piece: the written tokens its characters came from, None when it has none
 
     def emit(value, start, end):
-        """Append value; its owner is the first written token with a character in the range."""
+        """Append value; its owners are every distinct written token with a character in the
+        range — the degree rule spans two tokens in "25 ° C", and both then own its words."""
         out.append(value)
-        owners.append(next((o for o in owner_of[start:end] if o is not None), None))
+        found = sorted({o for o in owner_of[start:end] if o is not None})
+        owners.append(found if found else None)
 
-    changes = {}  # text -> notice item; the first occurrence wins, a superscript run reports whole
+    # The notice's items in occurrence order, each with its sort key — the code point of the
+    # character or run that caused it. `reported` keeps every other change reporting once, the
+    # first occurrence winning; a superscript run reports every time, so two runs sharing a key
+    # both speak (књизи² је м² names the dropped marker and the square).
+    occurrences = []
+    reported = set()
+
+    def report(key, item):
+        if key not in reported:
+            reported.add(key)
+            occurrences.append((ord(key[0]), item))
+
     spelled = False  # a °C/°F sign was spelled out — reported first, by name
     minus_uses = set()  # how − was rewritten — "-" and/or "minus"; both are kept and reported
     i = 0
@@ -1244,10 +1418,10 @@ def _guarded(text):
                 and tail.end() < len(text)
                 and text[tail.end()].isalpha()
             ):
-                changes.setdefault(ch, _notice_item(ch, ""))
+                report(ch, _notice_item(ch, ""))
                 i = tail.end()
                 continue
-            changes.setdefault(ch, _notice_item(ch, ""))
+            report(ch, _notice_item(ch, ""))
             i += 1
             continue
         if ch == "−":
@@ -1263,7 +1437,7 @@ def _guarded(text):
             continue
         if ch in _FRACTION_WORDS or ch == _DROPPED_FRACTION:
             if ch == _DROPPED_FRACTION:
-                changes.setdefault(ch, _notice_item(ch, ""))
+                report(ch, _notice_item(ch, ""))
             else:
                 whole = _neighbour(text, i, -1)
                 words = _FRACTION_WORDS[ch]
@@ -1271,15 +1445,18 @@ def _guarded(text):
                     # Half a unit after a whole number is "po", not "pola"; "i" connects them.
                     words = "i po" if ch == "½" else f"i {words}"
                 emit(_spaced(words, text, i, i + 1), i, i + 1)
-                changes.setdefault(ch, _notice_item(ch, words))
+                report(ch, _notice_item(ch, words))
             i += 1
             continue
         if ch in _SUPERSCRIPT_VALUE or (
             ch == "⁻" and i + 1 < len(text) and text[i + 1] in _SUPERSCRIPT_VALUE
         ):
-            # A run of superscript digits, signed by ⁻ when one stands directly before it. After
-            # three or more letters it is a footnote marker; in a quantity an exponent; anywhere
-            # else page furniture. All three measured (see _SUPERSCRIPT_VALUE above).
+            # A run of superscript digits, signed by ⁻ when one stands directly before it. It is
+            # an exponent in a quantity — after a digit (2024² is read as one too, a reading the
+            # rule cannot check against a footnote on the number), after one or two letters
+            # (м², см², km²), after a closing bracket, directly before a letter (sin²x), or when
+            # signed. After three or more letters with nothing lettered after it, a footnote
+            # marker; anywhere else page furniture. All measured (see _SUPERSCRIPT_VALUE above).
             start = i
             first = i + 1 if ch == "⁻" else i
             end = first
@@ -1291,23 +1468,31 @@ def _guarded(text):
                 letters += 1
                 j -= 1
             before = text[start - 1] if start > 0 else None
-            if before is not None and (
-                before.isdecimal()
-                or (before.isalpha() and letters < 3)
-                or before in ")]}"
+            after = text[end] if end < len(text) else None
+            # A signed run is never a footnote marker, and neither is a run a letter follows
+            # directly — sin²x is a square ("мол na minus 1", "sin na kvadrat x", measured).
+            if (
+                ch == "⁻"
+                or after is not None and after.isalpha()
+                or before is not None and (
+                    before.isdecimal()
+                    or (before.isalpha() and letters < 3)
+                    or before in ")]}"
+                )
             ):
                 digits = text[first:end]
                 values = "".join(_SUPERSCRIPT_VALUE[d] for d in digits)
                 if ch == "⁻":
                     # One item for the run, the sign's words first: "⁻→na minus, ³→3".
                     words = f"na minus {values}"
-                    changes.setdefault(ch, ", ".join(
+                    occurrences.append((ord(ch), ", ".join(
                         [_notice_item(ch, "na minus")]
                         + [_notice_item(d, _SUPERSCRIPT_VALUE[d]) for d in digits]
-                    ))
+                    )))
                 else:
                     words = _SUPERSCRIPT_WORDS.get(digits, f"na {values}")
-                    changes.setdefault(digits, ", ".join(_notice_item(d, words) for d in digits))
+                    occurrences.append(
+                        (ord(digits[0]), ", ".join(_notice_item(d, words) for d in digits)))
                 # _spaced would glue the words to a closing bracket; the exponent is its own
                 # quantity — "(x+1) na kvadrat", not "(x+1)na kvadrat".
                 prefix = " " if start > 0 and not text[start - 1].isspace() else ""
@@ -1316,20 +1501,20 @@ def _guarded(text):
                 i = end
                 continue
             # A footnote marker or page furniture: dropped and named, one item for the run.
-            changes.setdefault(text[start:end], ", ".join(
-                _notice_item(c, "") for c in text[start:end]))
+            occurrences.append((ord(text[start]), ", ".join(
+                _notice_item(c, "") for c in text[start:end])))
             i = end
             continue
         if ch in _SUBSCRIPT_DIGITS:
             plain = unicodedata.normalize("NFKC", ch)
             emit(plain, i, i + 1)
-            changes.setdefault(ch, _notice_item(ch, plain))
+            report(ch, _notice_item(ch, plain))
             i += 1
             continue
         plain = _plain_number(ch)
         if plain is not None:
             emit(plain, i, i + 1)
-            changes.setdefault(ch, _notice_item(ch, plain))
+            report(ch, _notice_item(ch, plain))
             i += 1
             continue
         if unicodedata.category(ch) == "Nd" and ch not in "0123456789":
@@ -1337,12 +1522,12 @@ def _guarded(text):
             # ๑ all measured — the number just vanishes), so it becomes its value.
             plain = str(unicodedata.decimal(ch))
             emit(plain, i, i + 1)
-            changes.setdefault(ch, _notice_item(ch, plain))
+            report(ch, _notice_item(ch, plain))
             i += 1
             continue
         if ch in _SIGN_WORDS:
             emit(_spaced(_SIGN_WORDS[ch], text, i, i + 1), i, i + 1)
-            changes.setdefault(ch, _notice_item(ch, _SIGN_WORDS[ch]))
+            report(ch, _notice_item(ch, _SIGN_WORDS[ch]))
             i += 1
             continue
         if ch.lower() in SERBIAN_CYRILLIC or ch.lower() in SERBIAN_LATIN:
@@ -1361,24 +1546,24 @@ def _guarded(text):
                     # A modifier letter no table claims: the phonemiser reads it as its code
                     # point's digits (ʹ ʺ ˆ measured) or refuses it outright (ʼ did, and the
                     # IPA marks ˈ ˌ ː) — dropped, like the marks it sits beside.
-                    changes.setdefault(ch, _notice_item(ch, ""))
+                    report(ch, _notice_item(ch, ""))
                 else:
                     emit(ch, i, i + 1)  # a letter no table claims after the strip: phonemiser decides
             else:
                 emit(mapped, i, i + 1)
-                changes.setdefault(ch, _notice_item(ch, mapped))
+                report(ch, _notice_item(ch, mapped))
             i += 1
             continue
         category = unicodedata.category(ch)
         if ch in _DROPPED_PUNCTUATION:
-            changes.setdefault(ch, _notice_item(ch, ""))
+            report(ch, _notice_item(ch, ""))
             i += 1
             continue
         if category[0] in ("P", "Z") or category in ("Sc", "Nd") or ch in ("+", "=", "°") or ch.isspace():
             emit(ch, i, i + 1)  # the model's number normaliser and eSpeak's prosody read these
             i += 1
             continue
-        changes.setdefault(ch, _notice_item(ch, ""))  # dropped: named in the notice, gone from the text
+        report(ch, _notice_item(ch, ""))  # dropped: named in the notice, gone from the text
         i += 1
     # Walk the pieces and their owners together: whitespace runs collapse to one space with none
     # at either end — the same result the regex gave — and the characters cut into tokens at the
@@ -1386,7 +1571,7 @@ def _guarded(text):
     tokens = []
     chars = None
     sources = None
-    for value, owner in zip(out, owners):
+    for value, piece_owners in zip(out, owners):
         for c in value:
             if c.isspace():
                 if chars is not None:
@@ -1396,22 +1581,26 @@ def _guarded(text):
                 if chars is None:
                     chars, sources = [], []
                 chars.append(c)
-                if owner is not None:
-                    sources.append(owner)
+                if piece_owners is not None:
+                    sources.extend(piece_owners)
     if chars is not None:
         tokens.append(("".join(chars), sorted(set(sources))))
-    return tokens, (spelled, changes, minus_uses)
+    return tokens, (spelled, occurrences, minus_uses)
 
 
-def _notice(spelled, changes, minus_uses):
+def _notice(spelled, occurrences, minus_uses):
     """The notice speakable reports: the degree words first, every other change once by code
-    point, the minus by name last — "" when protect changed no character. Both uses of − are
-    kept, the hyphen first ("− → - and minus"); a superscript run reports as one item, so a
-    signed exponent names its sign before its digits."""
+    point — equal keys in occurrence order, so two superscript runs sharing one both speak when
+    they changed differently (књизи² је м²) and the same change is still said once (м² и км²) —
+    and the minus by name last, "" when protect changed no character. Both uses of − are kept,
+    the hyphen first ("− → - and minus"); a superscript run reports as one item, so a signed
+    exponent names its sign before its digits."""
     items = []
     if spelled:
         items.append("°C/°F spelled out")
-    items.extend(changes[ch] for ch in sorted(changes, key=lambda k: ord(k[0])))
+    for _, item in sorted(occurrences, key=lambda pair: pair[0]):
+        if item not in items:
+            items.append(item)
     if minus_uses:
         items.append("− → " + " and ".join(use for use in ("-", "minus") if use in minus_uses))
     return ", ".join(items)
@@ -1421,9 +1610,10 @@ def protect(text):
     """The text rewritten into what the voice reads correctly — unchanged when it already could.
 
     NFC first, then the contract's rules: degrees, the typographic minus, fractions, superscripts
-    and subscripts, numbers dressed as symbols, signs that are a word, letters, the characters
-    the number normaliser reads — and everything else dropped. Whitespace runs become one space,
-    with none at either end.
+    and subscripts, numbers dressed as symbols, signs that are a word, letters, a word the
+    typesetter split at a line end with a soft hyphen is joined, the characters the number
+    normaliser reads — and everything else dropped. Whitespace runs become one space, with none
+    at either end.
     """
     return " ".join(token for token, _ in _guarded(text)[0])
 
@@ -1478,9 +1668,9 @@ def speakable(text, read):
     "Прво. ½ л." splits three and three, but the guarded first sentence holds "pola") — else as
     the guard made it. Unspeakable is what the chapter fails with.
     """
-    tokens, (spelled, changes, minus_uses) = _guarded(text)
+    tokens, (spelled, occurrences, minus_uses) = _guarded(text)
     guarded = " ".join(token for token, _ in tokens)
-    rewritten = _notice(spelled, changes, minus_uses)
+    rewritten = _notice(spelled, occurrences, minus_uses)
     if not any(ch.isdigit() or unicodedata.category(ch)[0] == "L" for ch in guarded):
         return [], "", rewritten
     try:
@@ -3806,14 +3996,21 @@ because Task 6's realtime figures were taken while a test suite ran on the same 
 is made with nothing else on the machine's GPU, and its numbers are the ones the README carries.
 
 **Measured 2026-12-25, alone on the GPU (an Apple M5).** The script below differs from the brief's
-first version in two places, both to be the narrator: it calls `torch.mps.empty_cache()` after every
-chunk on MPS, as `synthesize_sr_tts.py` does, and it takes its diagnostic spans and matched share
-over the *transliterated* rewritten tokens — the key `chunk_words` aligns on; without that, a
-Cyrillic token never equals a Latin spoken one by letter. Over the eight passages 9,245 of 9,247
-words in 636 of 637 chunks carry a time: the one chunk is sr-stradija's `— А ти?`, where the voice
-reduces the conjunction to `ɐ` in context while the word alone phonemises as `ˈa`. Realtime is 10.2
-and 11.0 over the two long passages, 12.0–14.3 over the short ones, 9.0 on the first with the
-warm-up. The table is in `scripts/sr_styletts2/README.md`, dated the day of the run.
+first version in the places its review named, each measured first: it calls `torch.mps.empty_cache()`
+after every chunk on MPS, as `synthesize_sr_tts.py` does; it takes its diagnostic spans and matched
+share over the *transliterated* rewritten tokens — the key `chunk_words` aligns on, without which a
+Cyrillic token never equals a Latin spoken one by letter; a wordless chunk is skipped as the
+narrator writes silence instead of being rendered to an error; the share's denominator is counted
+before anything can raise; the failure record's sound-match share is no longer called "matched";
+`<center>` blocks go whole and an external link loses its address; and the first line of output
+carries the device, the versions and the platform the table's heading is written from. Over the
+eight passages 9,240 of 9,242 words in 635 of 636 chunks carry a time: the one chunk is
+sr-stradija's `— А ти?`, where the voice reduces the conjunction to `ɐ` in context while the word
+alone phonemises as `ˈa`. Realtime is 11.4 and 12.8 over the two long passages in that run and
+8.8–12.8 across all eight; a run before the stripping was corrected gave 10.2 and 11.0 for the long
+ones and 9.0–14.3 across all eight. The table is in `scripts/sr_styletts2/README.md`, dated the day
+of the run. The brief's own "short passages run faster" reading was wrong, and is not what the
+README says: wall time is nearly constant per chunk, so a full chunk reads faster than a sparse one.
 
 **Files:**
 - Create: `scripts/sr_styletts2/measure_placement.py`
@@ -3840,15 +4037,22 @@ Serbian text (180/40 over sentences on blank-line paragraphs — a Python stand-
 lib/tts-chunks.ts), speaks every chunk exactly as scripts/synthesize_sr_tts.py does
 (speakable -> render -> timed_pieces -> chunk_words on the rewritten tokens -> page_words), and
 answers one JSON line per passage: chunks, chunks whose word timings survived the reliability
-thresholds, the share of the page's words a time was placed on, matchedShare — the share of the
-rewritten tokens an equal opcode really matched, which a replace block's evenly-shared stretches
-cannot fake — and the realtime factor of the rendering. Wikisource page furniture ({{templates}}, [[links]], <poem>, '''bold''',
-categories) is stripped first; on plain prose the stripping is a no-op.
+thresholds, the share of the page's lettered tokens a time was placed on, matchedShare — the
+share of the rewritten tokens an equal opcode really matched, which a replace block's
+evenly-shared stretches cannot fake — and the realtime factor: audio seconds over the time of
+the whole loop. The loop is the narrator's work plus this script's own diagnostic passes, and it
+leaves out the narrator's quarter-second pause between chunks, so the factor reads a little lower
+than the narrator alone. A first line carries the device, the versions and the platform. Wikisource
+page furniture is stripped first — {{templates}}, [[links]], external links (the label stays),
+<poem>, '''bold''', categories, and <center> blocks whole. The passages do not go through
+lib/normalizer.ts, so this is an approximation of what the server would hand the voice; on plain
+prose the stripping is a no-op.
 """
 
 import argparse
 import difflib
 import json
+import platform
 import re
 import sys
 import time
@@ -3861,13 +4065,16 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from phoneme_words import _HAS_LETTER, _IS_WORD, _key, chunk_words, spoken_word_spans, written_word_spans  # noqa: E402
 from sr_styletts2.prepare_serbian_tts_g2p import latinize  # noqa: E402
-from sr_styletts2.serbian_tts import SerbianTTS  # noqa: E402
+from sr_styletts2.serbian_tts import VOICES, SerbianTTS  # noqa: E402
 from sr_styletts2.text_guard import rewrite_tokens, speakable  # noqa: E402
 from sr_styletts2.timings import key_text, page_words, timed_pieces, to_ipa  # noqa: E402
 from models import SR_REPO, SR_REVISION  # noqa: E402
 
+_WIKI_BLOCK = re.compile(r"<center\b[^>]*>.*?</center>", re.S | re.I)
 _WIKI_TEMPLATES = re.compile(r"\{\{[^{}]*\}\}")
 _WIKI_LINK = re.compile(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]")
+_WIKI_EXTERNAL_LABEL = re.compile(r"\[https?://[^\s\]]+\s+([^\]]*)\]", re.I)
+_WIKI_EXTERNAL_BARE = re.compile(r"\[https?://[^\s\]]+\]", re.I)
 _WIKI_CATEGORY = re.compile(r"\[\[Категорија:[^\]]*\]\]")
 _WIKI_COMMENT = re.compile(r"<!--.*?-->", re.S)
 _WIKI_REF = re.compile(r"<ref[^>]*>.*?</ref>", re.S | re.I)
@@ -3879,6 +4086,12 @@ _SENTENCE = re.compile(r"[^.!?]+(?:[.!?]+|$)")
 
 
 def strip_wiki(text):
+    """Wikisource wikitext down to what a reader sees on the page.
+
+    A <center> block goes whole: it is a heading plate or a scene break the server's own text
+    would carry differently. An external link keeps its label and loses its address.
+    """
+    text = _WIKI_BLOCK.sub("", text)
     while "{{" in text:
         stripped = _WIKI_TEMPLATES.sub("", text)
         if stripped == text:
@@ -3890,6 +4103,8 @@ def strip_wiki(text):
     text = _WIKI_TAG.sub("", text)
     text = _WIKI_CATEGORY.sub("", text)
     text = _WIKI_LINK.sub(r"\1", text)
+    text = _WIKI_EXTERNAL_LABEL.sub(r"\1", text)
+    text = _WIKI_EXTERNAL_BARE.sub("", text)
     text = _WIKI_EMPHASIS.sub("", text)
     text = _WIKI_HEADING.sub("", text)
     return text
@@ -3933,6 +4148,7 @@ def chunk_like_the_server(text, max_chars=180, min_chars=40):
 
 
 def select_device() -> torch.device:
+    """Where the narrator would run here: CUDA, then MPS, then the CPU."""
     if torch.cuda.is_available():
         return torch.device("cuda")
     if torch.backends.mps.is_available():
@@ -3941,9 +4157,16 @@ def select_device() -> torch.device:
 
 
 def weight_dir():
+    """The cached snapshot holding every file the narrator reads, at the pinned revision.
+
+    Every voice file is resolved, not only the model: SerbianTTS loads all nine styles, so a
+    missing one is this script's error too, found here by name.
+    """
     from huggingface_hub import hf_hub_download
 
     model_path = Path(hf_hub_download(SR_REPO, "model.safetensors", revision=SR_REVISION, local_files_only=True))
+    for name in VOICES:
+        hf_hub_download(SR_REPO, f"voices/{name}.safetensors", revision=SR_REVISION, local_files_only=True)
     return model_path.parent
 
 
@@ -3961,6 +4184,18 @@ def main() -> None:
     weights = Path(args.weights) if args.weights else weight_dir()
     tts = SerbianTTS(model_dir=Path(__file__).resolve().parent, device=device, weights_dir=weights)
 
+    import transformers
+    import numpy
+
+    # The heading of the table in the README is written from this line, never from memory
+    print(json.dumps({
+        "device": device.type,
+        "platform": platform.platform(),
+        "torch": torch.__version__,
+        "transformers": transformers.__version__,
+        "numpy": numpy.__version__,
+    }), flush=True)
+
     def phonemize_word(token):
         try:
             return to_ipa(tts.g2p.phonemize_transcript(token, {}))
@@ -3970,15 +4205,25 @@ def main() -> None:
     for passage in sorted(args.passages.glob("*.txt")):
         text = strip_wiki(passage.read_text(encoding="utf-8"))
         chunks = chunk_like_the_server(text)
-        total_words = placed_words = matched_words = rewritten_words = with_timings = 0
+        total_words = placed_words = matched_words = rewritten_words = with_timings = silent = 0
         audio_seconds = 0.0
         failures = []
         started = time.perf_counter()
         for index, chunk in enumerate(chunks, start=1):
+            # Counted before anything can raise: a chunk the guard cannot speak still has words,
+            # and they belong in the share's denominator
+            page_tokens = chunk.split()
+            page_lettered = [i for i, t in enumerate(page_tokens) if _IS_WORD.search(t)]
+            total_words += len(page_lettered)
             try:
                 # One seed per chunk, as the narrator seeds it
                 torch.manual_seed(index)
                 pieces, spoken, rewritten_notice = speakable(chunk, lambda value: (tts.phonemize(value), tts.g2p.spoken_text(value)))
+                if not pieces:
+                    # Nothing to say — a scene break: the narrator writes half a second of silence
+                    # and no words; such a chunk has no lettered token either
+                    silent += 1
+                    continue
                 signal, records = tts.render(pieces, args.voice, with_timing=True)
                 if device.type == "mps":
                     # As the narrator does after every chunk: each chunk is a new shape, and the
@@ -3996,14 +4241,11 @@ def main() -> None:
                 key_tokens = key_text(written_tokens, latinize).split()
                 spoken_tokens = spoken.split()
                 word_phonemes = [phonemize_word(t) if _HAS_LETTER.search(t) else None for t in spoken_tokens]
-                spoken_spans, matched = spoken_word_spans(word_phonemes, timed)
+                spoken_spans, sound_match = spoken_word_spans(word_phonemes, timed)
                 spans = written_word_spans(key_tokens, spoken_tokens, spoken_spans)
                 lettered = [i for i, t in enumerate(key_tokens) if _IS_WORD.search(t)]
                 placed = sum(spans[i] is not None for i in lettered)
-                page_tokens = chunk.split()
-                page_lettered = [i for i, t in enumerate(page_tokens) if _IS_WORD.search(t)]
-                total_words += len(page_lettered)
-                # "Placed" counts the evenly-shared stretches a replace block hands out, which
+                # "Placed" here counts the evenly-shared stretches a replace block hands out, which
                 # time nothing. The share of rewritten tokens an equal opcode really matched is the
                 # number that cannot be faked by a key that matched nothing. Only lettered tokens
                 # count towards it: a punctuation-only token has an empty key, matches any other
@@ -4021,7 +4263,9 @@ def main() -> None:
                     placed_words += sum(page[i]["endMs"] > page[i]["startMs"] for i in page_lettered)
                     with_timings += 1
                 elif page_lettered:
-                    failures.append({"chunk": index, "matched": round(matched, 3), "placed": f"{placed}/{len(lettered)}", "rewritten": rewritten_notice})
+                    # soundMatch is the share of the spoken words' sounds found in the audio — the
+                    # 0.7 floor chunk_words applies; it is not the table's matched share
+                    failures.append({"chunk": index, "soundMatch": round(sound_match, 3), "placed": f"{placed}/{len(lettered)}", "rewritten": rewritten_notice})
             except Exception as exc:
                 failures.append({"chunk": index, "error": f"{type(exc).__name__}: {exc}"})
         share = placed_words / total_words if total_words else 0.0
@@ -4031,13 +4275,14 @@ def main() -> None:
             "passage": passage.name,
             "chunks": len(chunks),
             "withTimings": with_timings,
+            "silent": silent,
             "words": total_words,
             "placed": placed_words,
-            "share": round(share, 3),
+            "share": round(share, 4),
             "rewrittenWords": rewritten_words,
             "matchedShare": round(matched_share, 3),
             "audioSeconds": round(audio_seconds, 1),
-            "renderSeconds": round(seconds, 1),
+            "loopSeconds": round(seconds, 1),
             "realtime": round(audio_seconds / seconds, 1) if seconds else 0.0,
             "failures": failures,
         }), flush=True)

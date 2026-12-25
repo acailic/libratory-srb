@@ -307,15 +307,19 @@ the README's release date against the hub's answer for the pinned revision (`cre
   bundle's label, "Serbian voice — Dragana and eight more narrators", made the notice's sentence say
   the same thing twice; it is "Serbian voice", as the Bulgarian bundle's is "Bulgarian voice".
 - **Task 9 — the one-passage speed did not survive.** Measured alone on the GPU (an Apple M5,
-  637 chunks through the narrator's whole chain): 9,245 of 9,247 words in 636 of 637 chunks carry
-  a time — the one chunk is `— А ти?`, where the voice reduces the conjunction to `ɐ` in context
-  while the word alone phonemises as `ˈa` — and the realtime factor is 10.2 and 11.0 over the two
-  long passages, 12.0–14.3 over the short ones and 9.0 on the first, with the warm-up. The 20.3×
-  the plan carried from a one-off run (I-7) was one short passage, warm; the README now says
-  ~10–11×. The script differs from the plan's in two places, both to be the narrator: the
-  per-chunk `empty_cache` on MPS, and diagnostics taken over the transliterated rewritten tokens.
-  The implementer's process stalled without delivering a report; the controller checked its
-  artifacts and spoke the one chunk that lost its timings again, to name its cause.
+  every chunk of eight passages through the narrator's whole chain): 9,240 of 9,242 words in 635
+  of 636 chunks carry a time — the one chunk is `— А ти?`, where the voice reduces the conjunction
+  to `ɐ` in context while the word alone phonemises as `ˈa` — and the realtime factor is 11.4 and
+  12.8 over the two long passages, 8.8–12.8 across all eight; an earlier run gave 10.2 and 11.0
+  for the long ones and 9.0–14.3 across all. The 20.3× the plan carried from a one-off run (I-7)
+  was one short passage, warm; the README now says about 10–13×. The factor follows how full the
+  chunks are, not how long a passage is: a chunk costs 0.6–0.8 s whatever it holds. The script
+  differs from the plan's where its own review said the plan was wrong — the diagnostics are taken
+  over the transliterated rewritten tokens, a wordless chunk is skipped as the narrator writes
+  silence, `<center>` blocks go whole, and the first line of output carries the device and versions
+  the heading is written from. The implementer's process stalled without delivering a report; the
+  controller checked its artifacts, spoke the one chunk that lost its timings again to name its
+  cause, and took the review's corrections into a second measurement.
 - **Task 10 — the docs.** The README (the language rows, the engine row, the engines, sync-map,
   narrator, bundle and licensing prose), a licensing section in `docs/tts-licensing.md`, the
   `list_voices` row in `docs/mcp.md`, and in `AGENTS.md` the tool row, the synthesize paragraph,
@@ -323,3 +327,19 @@ the README's release date against the hub's answer for the pinned revision (`cre
   belonged, as the plan asked, and Task 9's figure replaced it. `AGENTS.md` also gained one
   paragraph this session earned: the server suite's global setup drops and recreates one template
   database, so two server test processes at once skip hundreds of tests that are not failing.
+- **Task 2, the guard's second and third corrections.** The rewritten guard's review found one
+  Important gap, in the file that runs the real phonemiser: four of the six measured hazards
+  asserted only that the reading as written differed from the reading after the guard — and a
+  `None`, what the program records when the phonemiser refuses the text, passes that. Each is
+  pinned on the phones now, against a reference: the exponent that is silent (`10⁻³` reads like
+  `10`), the digit that vanishes (`٣ године` like `године`), the digraph that loses its ž (`Ǳив`
+  like `Div` — the review had it as letter names; that reading belongs to its compatibility
+  form), the word split in two (`ku ća` against `kuća`). The Minors went with them: two
+  superscript runs sharing a notice key hid one of their changes; a signed run after three
+  letters (`мол⁻¹`) and a square a letter follows (`sin²x`) were dropped as footnote markers; a
+  match spanning two written tokens (`25 ° C`) gave the second no time; the property case over
+  the corpus could not fail; five comments no longer matched what was measured (`ʻ` is read as
+  its code point's digits, not refused; `књига²` reached the voice as "knjiga dva"); a `\r\n`
+  line end did not join the split word. One deviation of that fix wave was corrected back by the
+  controller: identical superscript runs were reported twice, where every other change is said
+  once.

@@ -228,7 +228,7 @@ Every engine covers a different set, so the answer to "does it do language X" de
 | English | 10 | loudkit (opt-in) |
 | Spanish, Italian, European Portuguese | 1 each | loudkit (opt-in) |
 | Bulgarian | 5 + system | BgTTS-38M (3 voices, opt-in), Piper Dimitar, MMS Bulgarian, macOS `Daria` |
-| Serbian | 9 | StyleTTS2-76M (downloadable from the picker; Cyrillic and Latin, every word timed) |
+| Serbian | 9 | StyleTTS2-76M (downloadable from the picker; Cyrillic and Latin, timed word by word) |
 | Croatian | system | macOS `Lana` |
 | French, Spanish, Italian, Brazilian Portuguese | 2 each | Kokoro |
 | Hindi | 4 | Kokoro |
@@ -250,7 +250,7 @@ An AI provider key (DeepSeek, OpenAI, Anthropic, Gemini) drives the text feature
 | Pocket TTS | CPU, ~12x realtime | Six languages, and cloning your own voice |
 | loudkit | CPU and Metal, ~3x realtime on a Mac (CPU alone, as on Linux, ~0.3x), a 1.3 GB download | Nine languages with every word timed |
 | Piper, BgTTS-38M | CPU | Bulgarian |
-| StyleTTS2-76M | Metal on a Mac, ~10–11x realtime over long passages (12–14x over short ones; measured on an M5 with nothing else on the GPU), CUDA or CPU on Linux — the CPU is supported but unmeasured | Serbian — nine narrators, every word timed (a 305 MB download from the picker) |
+| StyleTTS2-76M | Metal on a Mac, ~10–13x realtime (9–14x across the measured passages, on an M5 with no other GPU work — it follows how full the chunks are), CUDA or CPU on Linux — the CPU is supported but unmeasured | Serbian — nine narrators, timed word by word (a chunk whose words could not be timed is announced and highlighted as a whole; a 305 MB download from the picker) |
 | macOS voices | CPU, ~25x realtime | Fast drafts, many languages, Mac only |
 | Cartesia, ElevenLabs | Their servers, billed per character | A slow machine, or a language no local engine reads |
 
