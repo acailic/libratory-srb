@@ -1,4 +1,8 @@
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { env } from "../env.ts";
@@ -38,6 +42,21 @@ print(json.dumps(out))
   const run = spawnSync(python, ["-c", program], { input: JSON.stringify(input), encoding: "utf-8" });
   if (run.status !== 0) throw new Error(run.stderr);
   return JSON.parse(run.stdout) as Record<string, unknown>;
+}
+
+// The end-to-end case needs the weights. They come from the serbian bundle; absent, the case
+// skips and says so, like ocr-llm-bg-scan.test.ts does without its private fixture.
+const weightsPresent = (() => {
+  const status = spawnSync(python, [scriptPath("models.py"), "--status"], { encoding: "utf-8" });
+  try {
+    const bundles = JSON.parse(status.stdout) as { id: string; installed: boolean }[];
+    return bundles.find((b) => b.id === "serbian")?.installed === true;
+  } catch {
+    return false;
+  }
+})();
+if (!weightsPresent) {
+  console.log("skipping the Serbian narrator end-to-end case: the serbian bundle is not downloaded");
 }
 
 describe.skipIf(!g2pReady)("the vendored Serbian G2P", () => {
@@ -83,4 +102,85 @@ describe.skipIf(!g2pReady)("the vendored Serbian G2P", () => {
   it("reaches espeak through the package's own short link", () => {
     expect(r.link).toBe(`/tmp/libratory-espeak-sr-${process.getuid?.()}`); // getuid is optional in @types/node (Windows); always defined here
   });
+});
+
+describe.skipIf(!weightsPresent)("the Serbian narrator end to end", () => {
+  it("narrates two spoken chunks around a silent one, and times most of their words", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "sr-narrator-"));
+    const input = path.join(dir, "input.txt");
+    const output = path.join(dir, "ch000.wav");
+    const chunksDir = path.join(dir, "chunks");
+    await writeFile(input, "Књига је на столу.\f* * *\fГодине 1943. у Београду је живело око 370.000 становника.", "utf-8");
+    const run = spawnSync(
+      python,
+      [scriptPath("synthesize_sr_tts.py"), "--input", input, "--output", output, "--voice", "dragana", "--chunks-dir", chunksDir],
+      { encoding: "utf-8", env: { ...process.env, HF_HUB_OFFLINE: "1" } },
+    );
+    expect(run.status, run.stderr).toBe(0);
+    // A successful run's stderr is empty: the two torch load warnings are silenced by message in
+    // the script, and anything left on stderr would sit at the top of a real failure's message.
+    expect(run.stderr).toBe("");
+    // Only lines that start a JSON object are events; espeak or a library may print otherwise.
+    const events = run.stdout.split("\n").filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line) as { type: string; total?: number });
+    expect(events[0]).toMatchObject({ type: "chunks", total: 3 });
+    expect(events.at(-1)).toMatchObject({ type: "done" });
+    expect(existsSync(output)).toBe(true);
+    // The middle chunk has nothing to say: silence and no words, not a failed chapter
+    expect(JSON.parse(await readFile(path.join(chunksDir, "chunk-002.words.json"), "utf-8"))).toEqual([]);
+    const words = JSON.parse(await readFile(path.join(chunksDir, "chunk-001.words.json"), "utf-8")) as {
+      text: string; startMs: number; endMs: number;
+    }[];
+    expect(words.length).toBeGreaterThan(0);
+    const placed = words.filter((w) => w.endMs > w.startMs);
+    expect(placed.length / words.length).toBeGreaterThanOrEqual(0.85);
+    // Placed is not enough: inside a replace block every written token takes an equal share of one
+    // stretch (phoneme_words.py written_word_spans), which looks placed and times nothing. The
+    // four words of "Књига је на столу." read at real phoneme durations are not four equal quarters.
+    const durations = placed.map((w) => w.endMs - w.startMs);
+    expect(Math.max(...durations)).toBeGreaterThan(Math.min(...durations) * 1.5);
+    // The original Cyrillic token came back into the word — the alignment ran on the
+    // transliterated copy, the timings carry the page's own text.
+    expect(words[0]).toMatchObject({ text: "Књига" });
+    await rm(dir, { recursive: true, force: true });
+  }, 180_000);
+
+  it("splits an over-long chunk into pieces whose records and silence line up", async () => {
+    // In-process, because the assertions need the pieces the script only turns into audio: the
+    // model's 4800-sample pause is inserted by render, and both the piece records' starts and the
+    // silence between the pieces must agree with the audio they describe.
+    const program = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(scriptPath(""))})
+import numpy as np
+import torch
+from synthesize_sr_tts import select_device, weight_dir
+from sr_styletts2.serbian_tts import SerbianTTS
+
+tts = SerbianTTS(model_dir=${JSON.stringify(scriptPath("sr_styletts2"))}, device=select_device(), weights_dir=weight_dir(True))
+torch.manual_seed(0)
+pieces = tts.phonemize("Књига је написана у Београду, у Новом Саду и у Нишу. " * 12)
+signal, records = tts.render(pieces, "dragana", with_timing=True)
+sig = signal.numpy()
+silence = all(
+    bool(np.all(sig[records[i].start + records[i].samples:records[i + 1].start] == 0))
+    for i in range(len(records) - 1)
+)
+print(json.dumps({
+    "pieces": len(pieces),
+    "records": len(records),
+    "lenOk": len(sig) == sum(r.samples for r in records) + 4800 * (len(records) - 1),
+    "startsOk": all(records[i].start == records[i - 1].start + records[i - 1].samples + 4800 for i in range(1, len(records))),
+    "silenceOk": silence,
+}))
+`;
+    const run = spawnSync(python, ["-c", program], { encoding: "utf-8", env: { ...process.env, HF_HUB_OFFLINE: "1" } });
+    expect(run.status, run.stderr).toBe(0);
+    const r = JSON.parse(run.stdout) as { pieces: number; records: number; lenOk: boolean; startsOk: boolean; silenceOk: boolean };
+    expect(r.records).toBe(r.pieces);
+    expect(r.records).toBeGreaterThanOrEqual(2);
+    expect(r.lenOk).toBe(true);
+    expect(r.startsOk).toBe(true);
+    expect(r.silenceOk).toBe(true);
+  }, 300_000);
 });

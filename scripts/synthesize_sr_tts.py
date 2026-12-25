@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Serbian narrator: StyleTTS2-76M (adlinga/styletts2-76m-serbian), nine preset voices, 24 kHz.
+
+The same contract as the other narrator scripts (synthesize_mms_tts.py): JSON events on stdout
+(chunks, progress, done — plus notice when a chunk had to be rewritten), chunks separated by \f in
+the input file, audio streamed into <output>.partial and renamed when whole, resume from the chunk
+files, HF_HUB_OFFLINE=1 set by the caller. Word timings come from the model's own per-phoneme
+durations: scripts/sr_styletts2/timings.py places them, scripts/phoneme_words.py aligns the words,
+on a transliterated copy of the chunk so Cyrillic text places too. No --speed: the model has no
+speed parameter.
+"""
+
+import argparse
+import json
+import os
+import sys
+import warnings
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+import torch
+
+# The model's load prints two torch warnings on stderr, every run: weight_norm's FutureWarning and
+# the LSTM dropout UserWarning (the predictor stacks dropout on a one-layer LSTM). The server
+# buffers stderr and turns it into the job's error only on a non-zero exit, so they would sit at
+# the top of every real failure's message. Silenced by message, never a blanket ignore.
+warnings.filterwarnings("ignore", message=r"`torch\.nn\.utils\.weight_norm` is deprecated")
+warnings.filterwarnings("ignore", message=r"dropout option adds dropout after all but last recurrent layer")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from chunk_io import load_existing_chunk, read_chunks, write_chunk_manifest, write_chunk_words  # noqa: E402
+from phoneme_words import chunk_words  # noqa: E402
+from sr_styletts2.prepare_serbian_tts_g2p import latinize  # noqa: E402
+from sr_styletts2.serbian_tts import SerbianTTS, VOICES  # noqa: E402
+from sr_styletts2.text_guard import speakable  # noqa: E402
+from sr_styletts2.timings import SAMPLES_PER_FRAME, key_text, timed_pieces, to_ipa  # noqa: E402
+
+SR_REPO = "adlinga/styletts2-76m-serbian"
+SR_REVISION = "5b451e8a938f94b4c38b6158fc72be74c67a0a09"
+PAUSE_MS = 250
+BREAK_MS = 500  # a chunk with nothing to say — a scene break — is this much silence
+SEED = 0
+MISSING = "The Serbian narrators are not downloaded — open the voice picker's Serbian pane and press Download (about 305 MB, once)"
+
+
+def select_device() -> torch.device:
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def weight_dir(local_only: bool) -> Path:
+    """The cached snapshot holding model.safetensors and the voice files, at the pinned revision.
+
+    Every voice file is resolved, not just the one being read: SerbianTTS loads all nine styles,
+    and a hand-run without HF_HUB_OFFLINE would otherwise download one voice and die with a raw
+    file error on the second.
+    """
+    from huggingface_hub import hf_hub_download
+
+    try:
+        model_path = Path(hf_hub_download(SR_REPO, "model.safetensors", revision=SR_REVISION, local_files_only=local_only))
+        for name in VOICES:
+            hf_hub_download(SR_REPO, f"voices/{name}.safetensors", revision=SR_REVISION, local_files_only=local_only)
+    except Exception as exc:
+        raise RuntimeError(MISSING) from exc
+    return model_path.parent
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Synthesize Serbian text to WAV using StyleTTS2-76M")
+    parser.add_argument("--input", required=True, help="Path to chunked input text file")
+    parser.add_argument("--output", required=True, help="Path to output WAV file")
+    parser.add_argument("--voice", required=True, help="Voice name (one of the nine preset voices)")
+    parser.add_argument("--chunks-dir", default=None, help="Optional directory to persist per-chunk WAV previews")
+    args = parser.parse_args()
+
+    if args.voice not in VOICES:
+        raise RuntimeError(f"Unsupported Serbian StyleTTS2 voice: {args.voice}")
+
+    local_only = os.environ.get("HF_HUB_OFFLINE") == "1"
+    device = select_device()
+    if device.type == "cpu":
+        torch.set_num_threads(min(4, torch.get_num_threads()))
+
+    package_root = Path(__file__).resolve().parent / "sr_styletts2"
+    tts = SerbianTTS(model_dir=package_root, device=device, weights_dir=weight_dir(local_only))
+    sample_rate = tts.sample_rate
+
+    def phonemize_word(token: str) -> str:
+        # A word that fails alone has no phonemes to place; it costs its place, not the chunk
+        try:
+            return to_ipa(tts.g2p.phonemize_transcript(token, {}))
+        except Exception:
+            return ""
+
+    def read(value):
+        return tts.phonemize(value), tts.g2p.spoken_text(value)
+
+    chunks = read_chunks(args.input)
+    if args.chunks_dir:
+        write_chunk_manifest(args.chunks_dir, chunks)
+    print(json.dumps({"type": "chunks", "total": len(chunks)}), flush=True)
+
+    if not chunks:
+        raise RuntimeError("No audio chunks were produced")
+
+    silence = np.zeros(int(sample_rate * PAUSE_MS / 1000), dtype=np.float32)
+    # Streamed to disk rather than held: a long chapter's float32 audio runs to a gigabyte
+    partial_output = args.output + ".partial"
+    total_samples = 0
+    out = sf.SoundFile(partial_output, "w", samplerate=sample_rate, channels=1, format="WAV")
+
+    for index, chunk in enumerate(chunks, start=1):
+        # A chunk spoken before word timings existed is spoken again; the model re-reads it in well under a second
+        waveform = load_existing_chunk(args.chunks_dir, index, needs_words=True)
+        if waveform is None:
+            # One seed per chunk: a resumed run reads the same chapter the first one did
+            torch.manual_seed(SEED + index)
+            pieces, spoken, rewritten = speakable(chunk, read)
+            if rewritten:
+                print(json.dumps({"type": "notice", "message": f"Chunk {index} rewritten for the Serbian voice: {rewritten}"}), flush=True)
+            words = []
+            if not pieces:
+                # Nothing in this chunk is there to say — a scene break, a line of punctuation. It is
+                # a pause, not a failure: a chunk with no audio would leave the whole chapter without
+                # a sync map (buildSyncMapFromChunks refuses a chunk of no length).
+                waveform = np.zeros(int(sample_rate * BREAK_MS / 1000), dtype=np.float32)
+            else:
+                signal, records = tts.render(pieces, args.voice, with_timing=True)
+                if device.type == "mps":
+                    # Each chunk is a new shape, and the MPS allocator otherwise caches every freed buffer
+                    torch.mps.empty_cache()
+                waveform = signal.numpy()
+                timed = timed_pieces(records)
+                if not timed:
+                    # The chunk falls back to sentence highlighting — but a wrong constant or a drifting
+                    # model would do that to every chunk of every book and leave no trace
+                    frames = sum(sum(record.durations) for record in records)
+                    samples = sum(record.samples for record in records)
+                    print(json.dumps({"type": "notice", "message": f"Chunk {index} has no word timings: {frames} frames over {samples} samples is not {SAMPLES_PER_FRAME} per frame"}), flush=True)
+                if timed:
+                    try:
+                        # Aligned on a transliterated copy of the chunk — Cyrillic Књига never equals
+                        # Latin Knjiga by letter — with the original tokens put back before the timings
+                        # are written, so the sync map carries the page's own words.
+                        words = chunk_words(key_text(chunk.split(), latinize), spoken, phonemize_word, timed, sample_rate)
+                        for word, token in zip(words, chunk.split()):
+                            word["text"] = token
+                    except Exception as exc:  # timings are a bonus; a failure costs them, not the chapter
+                        print(f"word timings failed for chunk {index}: {exc}", file=sys.stderr)
+                        words = []
+
+            if args.chunks_dir:
+                os.makedirs(args.chunks_dir, exist_ok=True)
+                sf.write(os.path.join(args.chunks_dir, f"chunk-{index:03d}.wav"), waveform, sample_rate)
+                write_chunk_words(args.chunks_dir, index, words)
+
+        out.write(waveform)
+        total_samples += len(waveform)
+        if index < len(chunks):
+            out.write(silence)
+            total_samples += len(silence)
+
+        total_seconds = round(total_samples / sample_rate, 1)
+        print(json.dumps({"type": "progress", "chunk": index, "totalChunks": len(chunks), "audioSeconds": total_seconds}), flush=True)
+
+    out.close()
+    os.replace(partial_output, args.output)
+    total_seconds = round(total_samples / sample_rate, 1)
+    print(json.dumps({"type": "done", "audioSeconds": total_seconds, "chunks": len(chunks)}), flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
