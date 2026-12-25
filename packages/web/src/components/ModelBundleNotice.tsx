@@ -23,7 +23,7 @@ export function useModelBundle(id: ModelBundleId) {
   };
 }
 
-export function ModelBundleNotice({ id, verb }: { id: ModelBundleId; verb: string }) {
+export function ModelBundleNotice({ id, verb, className = "" }: { id: ModelBundleId; verb: string; className?: string }) {
   const utils = trpc.useUtils();
   const { bundle, error } = useModelBundle(id);
   const download = trpc.models.download.useMutation({ onSuccess: () => void utils.models.list.invalidate() });
@@ -32,7 +32,7 @@ export function ModelBundleNotice({ id, verb }: { id: ModelBundleId; verb: strin
   // queue and die in a worker with a Python traceback nobody sees.
   if (error) {
     return (
-      <p className="rounded-md border border-(--border) bg-(--bg-subtle) px-3 py-2 text-xs text-(--danger-text)" data-testid={`model-probe-error-${id}`}>
+      <p className={`rounded-md border border-(--border) bg-(--bg-subtle) px-3 py-2 text-xs text-(--danger-text) ${className}`} data-testid={`model-probe-error-${id}`}>
         Could not check which models are installed: {error.message}
       </p>
     );
@@ -42,6 +42,7 @@ export function ModelBundleNotice({ id, verb }: { id: ModelBundleId; verb: strin
   const gb = (bundle.approxMb / 1024).toFixed(1);
   return (
     <DownloadNotice
+      className={className}
       testIdPrefix={`model-${id}`}
       settledLabel={bundle.label}
       buttonLabel={`Download (${gb} GB)`}

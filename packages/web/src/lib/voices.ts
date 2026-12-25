@@ -34,9 +34,10 @@ export {
   pocketCustomVoiceToEntry,
 } from "../../../server/src/lib/voice-catalog.ts";
 
-// Display grouping in the picker. Finer than `engine`, which lumps the Bulgarian narrators together.
+// Display grouping in the picker. Finer than `engine`, which lumps the narrator voices together.
 export function providerOfVoice(voice: Pick<Voice, "id">): string {
   if (voice.id.startsWith("bg-")) return "Bulgarian narrators";
+  if (voice.id.startsWith("sr-styletts2:")) return "Serbian narrators";
   if (voice.id.startsWith("pocket:")) return "Pocket TTS";
   if (voice.id.startsWith("loudkit:")) return "loudkit";
   if (voice.id.startsWith("say:")) return "macOS system";
@@ -45,7 +46,7 @@ export function providerOfVoice(voice: Pick<Voice, "id">): string {
   return "Kokoro";
 }
 
-export const PROVIDER_ORDER = ["Kokoro", "Pocket TTS", "loudkit", "Bulgarian narrators", "macOS system", "Cartesia", "ElevenLabs"];
+export const PROVIDER_ORDER = ["Kokoro", "Pocket TTS", "loudkit", "Bulgarian narrators", "Serbian narrators", "macOS system", "Cartesia", "ElevenLabs"];
 
 
 export const LANGUAGE_LABELS: Record<string, string> = {
@@ -90,10 +91,10 @@ export function languageLabel(code: string): string {
   }
 }
 
-// Kokoro encodes language in the voice prefix; the narrator models are Bulgarian.
+// Kokoro encodes language in the voice prefix; the narrator models read Bulgarian and Serbian.
 const voiceGroups: VoiceGroup[] = [
   ...kokoroVoiceGroups,
-  { label: "Bulgarian", voices: narratorVoices },
+  { label: "Narrators", voices: narratorVoices },
   { label: "loudkit", voices: loudkitVoices },
 ];
 

@@ -429,11 +429,11 @@ export function VoiceLibraryModal({
                     </div>
                   )}
 
-                  {language === "bg" && (
-                    <div className="mx-1 mb-3 space-y-2">
-                      <ModelBundleNotice id="bulgarian" verb="Narrating in Bulgarian" />
-                    </div>
-                  )}
+                  {/* Spacing on the notice itself: a wrapper would keep its margin once the bundle
+                      is installed and the notice renders nothing */}
+                  {language === "bg" && <ModelBundleNotice id="bulgarian" verb="Narrating in Bulgarian" className="mx-1 mb-3" />}
+
+                  {language === "sr" && <ModelBundleNotice id="serbian" verb="Narrating in Serbian" className="mx-1 mb-3" />}
 
                   {shown.length > 0
                     ? shown.map(({ provider: name, voices }) => {
