@@ -17,10 +17,10 @@ import { z } from "zod";
 
 import { resolveLlm, type LlmModelDef } from "./llm.ts";
 import { ExtractAbortedError } from "./marker.ts";
-import { detectScript, pdfPageSizes, parseTsv, type OcrPage, type PdfPageSize } from "./ocr-tesseract.ts";
+import { chooseScriptPack, confidentShares, pdfPageSizes, parseTsv, samplePageScript, type OcrPage, type PdfPageSize, type SampledScript } from "./ocr-tesseract.ts";
 import { pdfHasTextLayer } from "./pdf-raw-text.ts";
 import { writeTextLayer, type TextLayerPage, type TextLayerWriter } from "./pdf-text-layer.ts";
-import { languageFollowsScript, packsForScript, tesseractLanguage, tesseractLanguageForScript } from "./tesseract-languages.ts";
+import { languageFollowsScript, packsForScript, tesseractLanguage } from "./tesseract-languages.ts";
 import { ensureTessdata, installedPacks, tesseractEnv } from "./tessdata.ts";
 import type { Box } from "./word-alignment.ts";
 import { placeOcrPage, reconcileNativeBlocks } from "./ocr-geometry.ts";
@@ -364,34 +364,66 @@ async function modelImage(jpeg: string, signal?: AbortSignal): Promise<{ data: B
 
 // Tesseract in the book's language when its pack is installed, else the page's own script picks the
 // pack. Nothing installed for the script means no Tesseract reading rather than a wrong-alphabet one.
-// Serbian follows the page's script here too.
-async function chooseReferencePack(language: string | null, script: string | null, log: LlmOcrInput["log"]): Promise<string | null> {
+// A language whose pack follows the page's script is decided exactly as the Tesseract engine decides
+// it — sampled script picks between its packs; nothing read goes to what is installed, with a trial
+// between both packs when it must be — answering null where that engine would refuse.
+async function chooseReferencePack(
+  language: string | null,
+  sampled: SampledScript | null,
+  pdfPath: string,
+  workDir: string,
+  log: LlmOcrInput["log"],
+  signal?: AbortSignal,
+): Promise<string | null> {
   await ensureTessdata();
   const installed = await installedPacks();
   if (language) {
-    try {
-      const { pack, name } = languageFollowsScript(language)
-        ? tesseractLanguageForScript(language, script)
-        : tesseractLanguage(language);
-      if (installed.includes(pack)) return pack;
-      await log(`No ${name} Tesseract pack installed`);
-      return null;
-    } catch {
-      await log(`Tesseract has no pack for the language "${language}"`);
-      return null;
+    if (!languageFollowsScript(language)) {
+      try {
+        const { pack, name } = tesseractLanguage(language);
+        if (installed.includes(pack)) return pack;
+        await log(`No ${name} Tesseract pack installed`);
+        return null;
+      } catch {
+        await log(`Tesseract has no pack for the language "${language}"`);
+        return null;
+      }
     }
+    if (!sampled) return null;
+    const chosen = await chooseScriptPack(language, sampled, installed, {
+      pdfPath,
+      workDir,
+      signal,
+      trialShares: (path, page, packs) => confidentShares(path, page, packs, workDir, signal),
+      refuse: async (message) => {
+        await log(message);
+        return null;
+      },
+      missingOwnPack: async (entry) => {
+        if (!installed.includes(entry.pack)) {
+          await log(`No ${entry.name} Tesseract pack installed`);
+          return null;
+        }
+        return entry;
+      },
+      log,
+    });
+    return chosen?.pack ?? null;
   }
+  const script = sampled?.script ?? null;
   const pack = packsForScript(script).find((p) => installed.includes(p)) ?? (script ? null : "eng");
   if (!pack) await log(`${script} script on the page and no Tesseract pack for it installed`);
   return pack;
 }
 
-async function makeReference(language: string | null, samplePage: string, pdfPath: string, workDir: string, log: LlmOcrInput["log"], signal?: AbortSignal): Promise<ReferenceReader> {
+async function makeReference(language: string | null, pdfPath: string, pages: number, workDir: string, log: LlmOcrInput["log"], signal?: AbortSignal): Promise<ReferenceReader> {
   // detectScript runs OSD, whose pack chooseReferencePack would only stage later
   await ensureTessdata();
-  // A script-following language needs the page's script too, or it can never pick between its packs
-  const script = language && !languageFollowsScript(language) ? null : await detectScript(samplePage);
-  const pack = await chooseReferencePack(language, script, log);
+  // A script-following language needs the page's script too, or it can never pick between its packs.
+  // The same sample the Tesseract engine takes: candidate pages rendered at 300 dpi, not the model's
+  // compact JPEGs, since OSD guessed wrong on a 150 dpi render of a clean English page.
+  const sampled = language && !languageFollowsScript(language) ? null : await samplePageScript(pdfPath, pages, workDir, signal);
+  const pack = await chooseReferencePack(language, sampled, pdfPath, workDir, log, signal);
   if (!pack) {
     await log("No local OCR pack: the AI text is kept without page positions");
     return async () => null;
@@ -482,9 +514,8 @@ async function withPreparedPages<T>(
     const images = await renderPages(pdfPath, workDir, sizes.length, log, signal);
     const firstImage = images[0];
     if (!firstImage) throw new Error("No rendered pages for OCR");
-    // The page the Tesseract engine samples too: a cover is often written in another script than the book
-    const sampleImage = images[Math.min(4, images.length - 1)] ?? firstImage;
-    return await fn({ sizes, images, reference: reference ?? await makeReference(language, sampleImage, pdfPath, workDir, log, signal) });
+    // The script sample takes the pages it needs from the PDF itself, at the dpi OSD is trusted at
+    return await fn({ sizes, images, reference: reference ?? await makeReference(language, pdfPath, sizes.length, workDir, log, signal) });
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => {});
   }

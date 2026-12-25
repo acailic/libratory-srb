@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isoForPack, languageFollowsScript, packsForScript, tesseractLanguage, tesseractLanguageForScript } from "./tesseract-languages.ts";
+import { isoForPack, languageFollowsScript, packsForScript, packsForUnknownScript, tesseractLanguage, tesseractLanguageForScript, trialWinner } from "./tesseract-languages.ts";
 
 // Mirrors BOOK_LANGUAGE_OPTIONS in packages/web/src/lib/languages.ts, which the server cannot import.
 const BOOK_LANGUAGE_CODES = [
@@ -55,5 +55,50 @@ describe("tesseractLanguage", () => {
   it("files both Serbian packs under Serbian, so choosing either saves the book's language", () => {
     expect(isoForPack("srp")).toBe("sr");
     expect(isoForPack("srp_latn")).toBe("sr");
+  });
+
+  it("suggests the Latin Serbian pack for a Latin page once the earlier Latin packs are missing", () => {
+    const latin = packsForScript("Latin");
+    expect(latin).toContain("srp_latn");
+    // After Croatian, so the first installed pack is still Croatian when both are there
+    expect(latin.indexOf("srp_latn")).toBeGreaterThan(latin.indexOf("hrv"));
+    expect(latin.find((p) => ["srp_latn"].includes(p))).toBe("srp_latn");
+  });
+});
+
+describe("packsForUnknownScript", () => {
+  // What a script-following language is read as when no sampled page's script could be read
+  const serbian = (installed: string[]) => packsForUnknownScript("sr", installed);
+
+  it("stands in with the one pack installed, whichever of the two it is", () => {
+    expect(serbian(["eng", "osd", "srp"])).toEqual({ how: "only", choice: { pack: "srp", name: "Serbian" } });
+    expect(serbian(["srp_latn"])).toEqual({ how: "only", choice: { pack: "srp_latn", name: "Serbian, Latin" } });
+  });
+
+  it("sends both packs to a trial when both are installed, Cyrillic first", () => {
+    expect(serbian(["srp", "srp_latn"])).toEqual({
+      how: "trial",
+      choices: [{ pack: "srp", name: "Serbian" }, { pack: "srp_latn", name: "Serbian, Latin" }],
+    });
+  });
+
+  it("names both packs when neither is installed", () => {
+    expect(serbian(["eng", "osd"])).toEqual({
+      how: "missing",
+      wanted: [{ pack: "srp", name: "Serbian" }, { pack: "srp_latn", name: "Serbian, Latin" }],
+    });
+  });
+
+  it("refuses a language that is read with one pack whatever the script", () => {
+    expect(() => packsForUnknownScript("bg", [])).toThrow(/one pack/);
+  });
+});
+
+describe("trialWinner", () => {
+  it("keeps the pack that read the larger share of confident words, ties included", () => {
+    expect(trialWinner([0.71, 0.04])).toBe(0);
+    expect(trialWinner([0.04, 0.71])).toBe(1);
+    expect(trialWinner([0, 0])).toBe(0);
+    expect(trialWinner([])).toBe(0);
   });
 });

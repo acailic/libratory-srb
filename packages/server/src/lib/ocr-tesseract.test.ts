@@ -1,15 +1,17 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
 // The machine running the suite may have downloaded more packs; the missing-pack case must not
-// start passing or failing on what is in its tessdata directory.
+// start passing or failing on what is in its tessdata directory. The list is mutable so the
+// unknown-script branches can name packs this machine does not have.
+const { mockInstalled } = vi.hoisted(() => ({ mockInstalled: { packs: ["eng", "osd"] } }));
 vi.mock("./tessdata.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./tessdata.ts")>()),
-  installedPacks: vi.fn(async () => ["eng", "osd"]),
+  installedPacks: vi.fn(async () => mockInstalled.packs),
 }));
 
 import { ExtractAbortedError } from "./marker.ts";
@@ -94,6 +96,80 @@ describe("runTesseractOcr", () => {
     ).rejects.toThrow(/Serbian, Latin language pack \(srp_latn\.traineddata\)/);
     expect(await exists(outPdfPath)).toBe(false);
   }, 60_000);
+
+  describe("when no sampled page says its script", () => {
+    // A page with nothing on it: pdftoppm renders a blank image, and OSD answers nothing — the
+    // stand-in pack decision runs on exactly the pages the script reading failed.
+
+    function blankPdf(): Buffer {
+      const objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+      ];
+      let out = "%PDF-1.4\n";
+      const offsets: number[] = [];
+      objects.forEach((body, i) => {
+        offsets.push(Buffer.byteLength(out, "latin1"));
+        out += `${i + 1} 0 obj\n${body}\nendobj\n`;
+      });
+      const xrefAt = Buffer.byteLength(out, "latin1");
+      out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+      for (const offset of offsets) out += `${String(offset).padStart(10, "0")} 00000 n \n`;
+      out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`;
+      return Buffer.from(out, "latin1");
+    }
+
+    async function blankFixture(): Promise<string> {
+      const dir = await mkdtemp(path.join(tmpdir(), "blank-page-"));
+      dirs.push(dir);
+      const pdfPath = path.join(dir, "blank.pdf");
+      await writeFile(pdfPath, blankPdf());
+      return pdfPath;
+    }
+
+    it("reads a Serbian book with the one pack it has, and the log says so", async () => {
+      mockInstalled.packs = ["eng", "osd", "srp_latn"];
+      const pdfPath = await blankFixture();
+      const { outPdfPath, workDir } = await scratch();
+      const logs: string[] = [];
+
+      await expect(
+        runTesseractOcr({ pdfPath, outPdfPath, language: "sr", workDir, log: async (m) => { logs.push(m); } }),
+      ).rejects.toThrow();
+
+      // The Latin pack stood in by name, never the first pack; the pages the sampler tried are named
+      expect(logs.some((l) => l.includes("Script of the page not read on page 1 — reading it as Serbian, Latin, the only Serbian pack installed"))).toBe(true);
+      expect(await exists(outPdfPath)).toBe(false);
+    }, 60_000);
+
+    it("tries both Serbian packs when both are installed, and logs both shares with the decision", async () => {
+      mockInstalled.packs = ["eng", "osd", "srp", "srp_latn"];
+      const pdfPath = await blankFixture();
+      const { outPdfPath, workDir } = await scratch();
+      const logs: string[] = [];
+
+      await expect(
+        runTesseractOcr({ pdfPath, outPdfPath, language: "sr", workDir, log: async (m) => { logs.push(m); } }),
+      ).rejects.toThrow();
+
+      const decision = logs.find((l) => l.includes("trying both Serbian packs on page 1"));
+      expect(decision).toBeDefined();
+      expect(decision).toContain("Cyrillic 0% confident words, Latin 0%");
+      expect(decision).toContain("— reading it as Serbian");
+    }, 60_000);
+
+    it("fails naming both packs rather than reading the page in the wrong language", async () => {
+      mockInstalled.packs = ["eng", "osd"];
+      const pdfPath = await blankFixture();
+      const { outPdfPath, workDir } = await scratch();
+
+      await expect(
+        runTesseractOcr({ pdfPath, outPdfPath, language: "sr", workDir, log: async () => {} }),
+      ).rejects.toThrow(/Serbian language pack \(srp\.traineddata\).*Serbian, Latin language pack \(srp_latn\.traineddata\)/);
+      expect(await exists(outPdfPath)).toBe(false);
+    }, 60_000);
+  });
 });
 
 describe("parseTsv", () => {

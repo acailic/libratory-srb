@@ -1,7 +1,7 @@
 import { cleanText } from "./extracted-text.ts";
 import { STANDARD_EXTRACTION } from "./extraction-presets.ts";
 import { createRepairBudget, StageValidationError } from "./ocr-repair.ts";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { copyFile, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { OrderedReadError } from "./ocr-line-order.ts";
 import { tmpdir } from "node:os";
@@ -11,6 +11,14 @@ import { promisify } from "node:util";
 import { env } from "../env.ts";
 
 import { collectBlocksFromMarkerOutput, detectBoundaryIndices } from "./marker.ts";
+
+// The machine may have downloaded more packs; the script-pack decision must not depend on what is
+// in its tessdata directory. Here the LLM path's makeReference runs for real — no reference injected.
+const { mockInstalled } = vi.hoisted(() => ({ mockInstalled: { packs: ["eng", "osd"] } }));
+vi.mock("./tessdata.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./tessdata.ts")>()),
+  installedPacks: vi.fn(async () => mockInstalled.packs),
+}));
 import {
   LLM_LAYOUT_FILE,
   LLM_LAYOUT_META_FILE,
@@ -669,6 +677,54 @@ describe("runLlmOcr", () => {
     expect(JSON.parse(await readFile(path.join(outDir, LLM_PAGES_FILE), "utf8")).pages[0]).toEqual(voyage);
     await run(input);
     expect(calls).toHaveLength(2);
+  });
+
+  describe("choosing the local reading's pack", () => {
+    // A page with nothing on it: OSD answers nothing, and the script-following pack decision runs
+    // without a script — the same pages the Tesseract engine samples.
+    function blankPdf(): Buffer {
+      const objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+      ];
+      let out = "%PDF-1.4\n";
+      const offsets: number[] = [];
+      objects.forEach((body, i) => {
+        offsets.push(Buffer.byteLength(out, "latin1"));
+        out += `${i + 1} 0 obj\n${body}\nendobj\n`;
+      });
+      const xrefAt = Buffer.byteLength(out, "latin1");
+      out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+      for (const offset of offsets) out += `${String(offset).padStart(10, "0")} 00000 n \n`;
+      out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`;
+      return Buffer.from(out, "latin1");
+    }
+
+    it("answers null for a Serbian book whose script is read and whose pack is missing", async () => {
+      const dir = await scratch();
+      const logs: string[] = [];
+      const run = makeLlmOcrRunner({ transcribe: async () => ({ page: voyage, inputTokens: 1, outputTokens: 1 }) });
+      const stats = await run({ pdfPath: FIXTURE, outDir: path.join(dir, "out"), language: "sr", workDir: path.join(dir, "work"), log: async (m) => { logs.push(m); } });
+      expect(logs.some((l) => l.includes("No Serbian, Latin Tesseract pack installed"))).toBe(true);
+      expect(logs.some((l) => l.startsWith("Local reading:"))).toBe(false);
+      expect(stats.meanRecall).toBeNull();
+    }, 60_000);
+
+    it("tries both Serbian packs when the script is not read and both are installed, and logs the shares", async () => {
+      mockInstalled.packs = ["eng", "osd", "srp", "srp_latn"];
+      const dir = await scratch();
+      const pdfPath = path.join(dir, "blank.pdf");
+      await writeFile(pdfPath, blankPdf());
+      const logs: string[] = [];
+      const run = makeLlmOcrRunner({ transcribe: async () => ({ page: voyage, inputTokens: 1, outputTokens: 1 }) });
+      // The winning pack is named by the mock, not really installed, so the local reading itself
+      // fails once the trial has decided — the decision is what this pins.
+      await expect(
+        run({ pdfPath, outDir: path.join(dir, "out"), language: "sr", workDir: path.join(dir, "work"), log: async (m) => { logs.push(m); } }),
+      ).rejects.toThrow(/tesseract/i);
+      expect(logs.some((l) => l.includes("trying both Serbian packs on page 1: Cyrillic 0% confident words, Latin 0% confident words — reading it as Serbian"))).toBe(true);
+    }, 60_000);
   });
 });
 
