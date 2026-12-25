@@ -4,7 +4,8 @@ StyleTTS2 predicts one duration (in frames) per phoneme token and builds the aud
 the frames are the clock: 600 samples per frame, measured with no drift over a sentence in the
 audition. timed_pieces turns what the renderer answered about each piece — its tokens, durations
 and sample count — into the (phoneme, start sample, end sample) triples scripts/phoneme_words.py
-aligns words against. Standard library only, so it is testable with any python3.
+aligns words against, and page_words carries the aligned words' times back onto the tokens the
+page shows. Standard library only, so it is testable with any python3.
 """
 
 from collections import namedtuple
@@ -37,6 +38,46 @@ def key_text(tokens, latinize):
     the words before the timings are written; this is only the alignment key.
     """
     return " ".join(latinize(token) for token in tokens)
+
+
+def page_words(tokens, rewritten, words):
+    """The chunk's own tokens, each carrying the time of the rewritten words made from it.
+
+    chunk_words (phoneme_words.py) answers one word per token of the *rewritten* text — what the
+    voice was given, word for word with the text it speaks — and `rewritten`
+    (text_guard.rewrite_tokens) says which written tokens each of them came from. A written
+    token's time runs from the start of its first word to the end of its last: "25°C" covers the
+    four words the voice says for it. A token the rewrite dropped whole sits at the end of the word
+    before it, taking no time, and never counts against the aligner's thresholds, which saw only
+    the rewritten tokens. tokens is the chunk's own `split()`, in order.
+    """
+    if len(rewritten) != len(words):
+        raise ValueError(f"{len(rewritten)} rewritten tokens for {len(words)} aligned words")
+    spans = {}
+    for word, (_token, sources) in zip(words, rewritten):
+        for source in sources:
+            start, end = spans.get(source, (word["startMs"], word["endMs"]))
+            spans[source] = min(start, word["startMs"]), max(end, word["endMs"])
+    page = []
+    previous_end = 0
+    for index, token in enumerate(tokens):
+        span = spans.get(index)
+        if span is None:
+            start = end = previous_end
+        elif index > 0 and spans.get(index - 1) == span:
+            # The second half of a word the rewrite joined: it takes the whole word's time, not
+            # what is left after the first half took it
+            start, end = span
+        else:
+            start, end = max(span[0], previous_end), max(span[1], previous_end)
+        page.append({
+            "text": token,
+            "after": " " if index < len(tokens) - 1 else "",
+            "startMs": start,
+            "endMs": end,
+        })
+        previous_end = end
+    return page
 
 
 def timed_pieces(pieces):
