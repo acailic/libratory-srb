@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,9 +13,14 @@ vi.mock("./tessdata.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./tessdata.ts")>()),
   installedPacks: vi.fn(async () => mockInstalled.packs),
 }));
+// …and a case that named packs puts them back when it ends
+afterEach(() => {
+  mockInstalled.packs = ["eng", "osd"];
+});
 
 import { ExtractAbortedError } from "./marker.ts";
-import { parseTsv, pdfPageSizes, runTesseractOcr } from "./ocr-tesseract.ts";
+import { parseTsv, pdfPageSizes, runTesseractOcr, samplePageScript, scriptSamplePages } from "./ocr-tesseract.ts";
+import { readsScript } from "./tesseract-languages.ts";
 import { extractPdfRawText, pdfHasTextLayer } from "./pdf-raw-text.ts";
 
 const FIXTURE = path.resolve(import.meta.dirname, "../../test/fixtures/scanned-page.pdf");
@@ -33,6 +38,69 @@ async function scratch(): Promise<{ outPdfPath: string; workDir: string }> {
 }
 
 const exists = (p: string) => stat(p).then(() => true, () => false);
+
+describe("scriptSamplePages", () => {
+  it("asks the page the engine always sampled, one past the front matter and the middle, once each and inside the file", () => {
+    expect(scriptSamplePages(1)).toEqual([1]);
+    expect(scriptSamplePages(2)).toEqual([2, 1]);
+    expect(scriptSamplePages(5)).toEqual([5, 3]);
+    expect(scriptSamplePages(20)).toEqual([5, 20, 10]);
+    expect(scriptSamplePages(34)).toEqual([5, 20, 17]);
+    expect(scriptSamplePages(40)).toEqual([5, 20]);
+  });
+});
+
+// The sampler's search, answered from a table in place of OSD: what each candidate page reads
+describe("samplePageScript", () => {
+  async function workDir(): Promise<string> {
+    const dir = await mkdtemp(path.join(tmpdir(), "script-sample-"));
+    dirs.push(dir);
+    return dir;
+  }
+  function readersFrom(said: Record<number, string | null>) {
+    return {
+      // pdftoppm's own naming: the prefix it is given, the page number, ".png"
+      render: async (_command: string, args: string[], _signal: AbortSignal | undefined) => {
+        const page = args[args.indexOf("-f") + 1];
+        const prefix = args.at(-1);
+        if (!page || !prefix) throw new Error("no page or prefix in the render call");
+        await writeFile(`${prefix}-${page}.png`, "png");
+      },
+      detect: async (png: string) => said[Number(path.basename(png).match(/pg-(\d+)\.png/)?.[1])] ?? null,
+    };
+  }
+
+  it("asks the later pages too when an early page reads in a script the language does not", async () => {
+    // Page 5 says Han — an English abstract, say — and page 20 Cyrillic; Serbian reads Cyrillic
+    const sampled = await samplePageScript("book.pdf", 34, await workDir(), undefined, readsScript("sr"), readersFrom({ 5: "Han", 20: "Cyrillic" }));
+    expect(sampled).toEqual({ script: "Cyrillic", page: 20, pagesTried: [5, 20, 17] });
+  });
+
+  it("answers the first script any page read when none reads in one the language does", async () => {
+    const dir = await workDir();
+    const sampled = await samplePageScript("book.pdf", 34, dir, undefined, readsScript("sr"), readersFrom({ 5: "Han", 20: "Han" }));
+    expect(sampled).toEqual({ script: "Han", page: 5, pagesTried: [5, 20, 17] });
+    expect(await exists(path.join(dir, "osd"))).toBe(false);
+  });
+
+  it("stops at the first page OSD answers when every script will do", async () => {
+    const asked: string[] = [];
+    const readers = readersFrom({ 5: "Han", 20: "Cyrillic" });
+    const sampled = await samplePageScript("book.pdf", 34, await workDir(), undefined, undefined, {
+      ...readers,
+      render: async (command: string, args: string[], signal: AbortSignal | undefined) => {
+        asked.push(args.join(" "));
+        await readers.render(command, args, signal);
+      },
+    });
+    expect(sampled).toEqual({ script: "Han", page: 5, pagesTried: [5, 20, 17] });
+    expect(asked).toHaveLength(1);
+  });
+
+  it("says nothing, and names the one page it asked, when that page reads in no script at all", async () => {
+    expect(await samplePageScript("book.pdf", 1, await workDir(), undefined, readsScript("sr"), readersFrom({}))).toEqual({ script: null, page: null, pagesTried: [1] });
+  });
+});
 
 describe("runTesseractOcr", () => {
   it("turns a page of images into a searchable PDF and reports how well it read", async () => {

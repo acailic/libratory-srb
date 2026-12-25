@@ -75,10 +75,17 @@ export function scriptsOfLanguage(language: string): { script: string; pack: str
   return Object.entries(packs).map(([script, pack]) => ({ script, pack, name: packName(pack) }));
 }
 
-// What a script-following language is read as when no sampled page said its script (or said one
-// the language does not read): the one pack installed stands in by name, both means a trial
-// between them decides, none fails naming both. Nothing here falls back to "the first pack"
-// silently — the caller logs whichever branch answered.
+// Whether a script is one the language reads in. The script sampler takes it for a language whose
+// pack follows the page's script, so a page printed in another script — an abstract in English,
+// say — does not end the search before a page of the book's own script is asked.
+export function readsScript(language: string): (script: string) => boolean {
+  return (script) => scriptsOfLanguage(language).some((entry) => entry.script === script);
+}
+
+// What a script-following language is read as when no sampled page reads in one of its scripts —
+// nothing read at all, or only scripts the language does not read: the one pack installed stands
+// in by name, both means a trial between them decides, none fails naming both. Nothing here falls
+// back to "the first pack" silently — the caller logs whichever branch answered.
 export type UnknownScriptChoice =
   | { how: "only"; choice: TesseractLanguage }
   | { how: "trial"; choices: TesseractLanguage[] }

@@ -1,12 +1,12 @@
 import { cleanText } from "./extracted-text.ts";
 import { STANDARD_EXTRACTION } from "./extraction-presets.ts";
 import { createRepairBudget, StageValidationError } from "./ocr-repair.ts";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterEach, afterAll, describe, expect, it, vi } from "vitest";
 import { copyFile, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { OrderedReadError } from "./ocr-line-order.ts";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { env } from "../env.ts";
 
@@ -19,6 +19,14 @@ vi.mock("./tessdata.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./tessdata.ts")>()),
   installedPacks: vi.fn(async () => mockInstalled.packs),
 }));
+// …and a case that named packs puts them back when it ends
+afterEach(() => {
+  mockInstalled.packs = ["eng", "osd"];
+});
+// The two Serbian cases at the end sample the page's script themselves — the first in this file to
+// run the real pdftoppm and tesseract, with the osd pack the setup stages. They skip without them.
+const ocrBinariesPresent = ["pdftoppm", "tesseract"].every((bin) => !spawnSync(bin, ["-v"], { stdio: "ignore" }).error);
+if (!ocrBinariesPresent) console.log("skipping the script-sampling cases: pdftoppm and tesseract are needed");
 import {
   LLM_LAYOUT_FILE,
   LLM_LAYOUT_META_FILE,
@@ -701,7 +709,7 @@ describe("runLlmOcr", () => {
       return Buffer.from(out, "latin1");
     }
 
-    it("answers null for a Serbian book whose script is read and whose pack is missing", async () => {
+    it.skipIf(!ocrBinariesPresent)("answers null for a Serbian book whose script is read and whose pack is missing", async () => {
       const dir = await scratch();
       const logs: string[] = [];
       const run = makeLlmOcrRunner({ transcribe: async () => ({ page: voyage, inputTokens: 1, outputTokens: 1 }) });
@@ -711,18 +719,17 @@ describe("runLlmOcr", () => {
       expect(stats.meanRecall).toBeNull();
     }, 60_000);
 
-    it("tries both Serbian packs when the script is not read and both are installed, and logs the shares", async () => {
+    it.skipIf(!ocrBinariesPresent)("tries both Serbian packs when the script is not read and both are installed, and logs the shares", async () => {
       mockInstalled.packs = ["eng", "osd", "srp", "srp_latn"];
       const dir = await scratch();
       const pdfPath = path.join(dir, "blank.pdf");
       await writeFile(pdfPath, blankPdf());
       const logs: string[] = [];
       const run = makeLlmOcrRunner({ transcribe: async () => ({ page: voyage, inputTokens: 1, outputTokens: 1 }) });
-      // The winning pack is named by the mock, not really installed, so the local reading itself
-      // fails once the trial has decided — the decision is what this pins.
-      await expect(
-        run({ pdfPath, outDir: path.join(dir, "out"), language: "sr", workDir: path.join(dir, "work"), log: async (m) => { logs.push(m); } }),
-      ).rejects.toThrow(/tesseract/i);
+      // The packs are named by the mock. Where they are not really installed the local reading
+      // fails once the trial has decided; where they are, it reads a blank page and the run goes
+      // on. Either way the decision was logged — that is what this pins, so the outcome is not.
+      await run({ pdfPath, outDir: path.join(dir, "out"), language: "sr", workDir: path.join(dir, "work"), log: async (m) => { logs.push(m); } }).catch(() => {});
       expect(logs.some((l) => l.includes("trying both Serbian packs on page 1: Cyrillic 0% confident words, Latin 0% confident words — reading it as Serbian"))).toBe(true);
     }, 60_000);
   });

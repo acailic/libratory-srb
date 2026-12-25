@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 import { ExtractAbortedError } from "./marker.ts";
 import { pdfHasTextLayer } from "./pdf-raw-text.ts";
-import { languageFollowsScript, packName, packsForScript, packsForUnknownScript, scriptsOfLanguage, tesseractLanguage, trialWinner, type TesseractLanguage } from "./tesseract-languages.ts";
+import { languageFollowsScript, packName, packsForScript, packsForUnknownScript, readsScript, scriptsOfLanguage, tesseractLanguage, trialWinner, type TesseractLanguage } from "./tesseract-languages.ts";
 import { ensureTessdata, installedPacks, tesseractEnv } from "./tessdata.ts";
 
 const execFileAsync = promisify(execFile);
@@ -184,13 +184,15 @@ export async function pdfPageSizes(pdfPath: string): Promise<PdfPageSize[]> {
   });
 }
 
-export async function detectScript(png: string): Promise<string | null> {
+export async function detectScript(png: string, signal?: AbortSignal): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync("tesseract", [png, "-", "--psm", "0"], { timeout: 60_000, env: tesseractEnv() });
+    const { stdout } = await execFileAsync("tesseract", [png, "-", "--psm", "0"], { timeout: 60_000, env: tesseractEnv(), signal });
     const script = stdout.match(/^Script:\s*(\S+)/m)?.[1] ?? null;
     const confidence = Number(stdout.match(/^Script confidence:\s*([\d.]+)/m)?.[1]);
     return script && confidence >= 1 ? script : null;
   } catch {
+    // A cancelled run must not read as a page OSD could not place
+    if (signal?.aborted) throw new ExtractAbortedError();
     return null;
   }
 }
@@ -213,31 +215,52 @@ export function scriptSamplePages(pages: number): number[] {
 
 export type SampledScript = { script: string | null; page: number | null; pagesTried: number[] };
 
+// What the sampler reads a rendered page with. The defaults run the binaries; a test answers from
+// a table, so the search itself can be asked without a book printed in three scripts.
+export type ScriptReaders = {
+  render: (command: string, args: string[], signal: AbortSignal | undefined) => Promise<void>;
+  detect: (png: string, signal?: AbortSignal) => Promise<string | null>;
+};
+const binaryReaders: ScriptReaders = { render: run, detect: detectScript };
+
 // Renders the candidate pages at RENDER_DPI into a scratch directory of its own and reads the first
-// script OSD answers with, and which page it was read from. Both engines sample this way — OSD
-// guessed wrong on a 150 dpi render of a clean English page, so nothing lower is trusted.
-export async function samplePageScript(pdfPath: string, pages: number, workDir: string, signal?: AbortSignal): Promise<SampledScript> {
+// script OSD answers with that `accept` wants — for a language whose pack follows the page's
+// script, one of its own, so a page printed in another script does not end the search — and which
+// page it was read from. When no page reads in a wanted script, the first script any page read is
+// answered, so the caller can say what it saw. Both engines sample this way: OSD guessed wrong on
+// a 150 dpi render of a clean English page, so nothing lower is trusted.
+export async function samplePageScript(
+  pdfPath: string,
+  pages: number,
+  workDir: string,
+  signal?: AbortSignal,
+  accept?: (script: string) => boolean,
+  readers: ScriptReaders = binaryReaders,
+): Promise<SampledScript> {
   const sampleDir = path.join(workDir, "osd");
   await mkdir(sampleDir, { recursive: true });
   const pagesTried = scriptSamplePages(pages);
-  let script: string | null = null;
-  let page: number | null = null;
+  let wanted: { script: string; page: number } | null = null;
+  let other: { script: string; page: number } | null = null;
   try {
     for (const candidate of pagesTried) {
-      await run("pdftoppm", ["-r", String(RENDER_DPI), "-png", "-gray", "-f", String(candidate), "-l", String(candidate), pdfPath, path.join(sampleDir, "pg")], signal);
+      await readers.render("pdftoppm", ["-r", String(RENDER_DPI), "-png", "-gray", "-f", String(candidate), "-l", String(candidate), pdfPath, path.join(sampleDir, "pg")], signal);
       const rendered = (await readdir(sampleDir)).find((f) => f.startsWith("pg-") && f.endsWith(".png"));
       if (!rendered) continue;
-      script = await detectScript(path.join(sampleDir, rendered));
+      const script = await readers.detect(path.join(sampleDir, rendered), signal);
       await rm(path.join(sampleDir, rendered), { force: true }).catch(() => {});
-      if (script) {
-        page = candidate;
+      if (!script) continue;
+      if (!accept || accept(script)) {
+        wanted = { script, page: candidate };
         break;
       }
+      other ??= { script, page: candidate };
     }
   } finally {
     await rm(sampleDir, { recursive: true, force: true }).catch(() => {});
   }
-  return { script, page, pagesTried };
+  const found = wanted ?? other;
+  return { script: found?.script ?? null, page: found?.page ?? null, pagesTried };
 }
 
 // The share of a page's words the pack was confident about — the trial's yardstick.
@@ -306,8 +329,10 @@ export async function chooseScriptPack(
     await io.log(`${own.script} script on page ${sampled.page} — reading it as ${own.name}`);
     return io.missingOwnPack({ pack: own.pack, name: own.name });
   }
+  // The sampler asked every candidate for a script the language reads; what it says here is that
+  // none of them reads in one — only another script, or nothing
   const prefix = sampled.script !== null && sampled.page !== null
-    ? `${sampled.script} script on page ${sampled.page}, which no pack for ${languageName} reads`
+    ? `${sampled.script} script on page ${sampled.page}, which no pack for ${languageName} reads; none of ${pagesLabel(sampled.pagesTried)} reads in one that does`
     : `Script of the page not read on ${pagesLabel(sampled.pagesTried)}`;
   const choice = packsForUnknownScript(language, installed);
   switch (choice.how) {
@@ -315,14 +340,15 @@ export async function chooseScriptPack(
       await io.log(`${prefix} — reading it as ${choice.choice.name}, the only ${languageName} pack installed`);
       return choice.choice;
     case "trial": {
-      const lastPage = sampled.page ?? sampled.pagesTried.at(-1);
-      if (lastPage === undefined) return io.refuse(`${prefix} — there is no page to try the ${languageName} packs on`);
+      // The last page asked: the book's middle where nothing was read, deeper in than front matter
+      const trialPage = sampled.pagesTried.at(-1);
+      if (trialPage === undefined) return io.refuse(`${prefix} — there is no page to try the ${languageName} packs on`);
       const packs = choice.choices.map((c) => c.pack);
-      const shares = await io.trialShares(io.pdfPath, lastPage, packs);
+      const shares = await io.trialShares(io.pdfPath, trialPage, packs);
       const labels = choice.choices.map((c) => ({ pack: c.pack, label: scripts.find((entry) => entry.pack === c.pack)?.script ?? c.pack }));
       const winner = choice.choices[trialWinner(packs.map((pack) => shares.get(pack) ?? 0))];
       if (!winner) return io.refuse(`${prefix} — no ${languageName} pack is installed to read the page with`);
-      await io.log(`${prefix} — trying both ${languageName} packs on page ${lastPage}: ${labels.map((l) => `${l.label} ${Math.round((shares.get(l.pack) ?? 0) * 100)}% confident words`).join(", ")} — reading it as ${winner.name}`);
+      await io.log(`${prefix} — trying both ${languageName} packs on page ${trialPage}: ${labels.map((l) => `${l.label} ${Math.round((shares.get(l.pack) ?? 0) * 100)}% confident words`).join(", ")} — reading it as ${winner.name}`);
       return winner;
     }
     case "missing": {
@@ -330,6 +356,7 @@ export async function chooseScriptPack(
       if (!first || !second) return io.refuse(`${prefix} — no pack for ${languageName} is installed`);
       return io.refuse(`${prefix} — neither ${first.name} language pack (${first.pack}.traineddata) nor ${second.name} language pack (${second.pack}.traineddata) is installed — download one under "OCR language packs" in Settings`);
     }
+    default: { const unhandled: never = choice; throw new Error(`Unknown script choice: ${unhandled}`); }
   }
 }
 
@@ -345,7 +372,8 @@ function requireInstalled(installed: string[], choice: TesseractLanguage): Tesse
 // Serbian is the one language whose pack follows that script even when it is set.
 async function chooseLanguage(installed: string[], language: string | null, pdfPath: string, pages: number, workDir: string, signal: AbortSignal | undefined, log: (msg: string) => Promise<void>): Promise<TesseractLanguage> {
   if (language && !languageFollowsScript(language)) return requireInstalled(installed, tesseractLanguage(language));
-  const sampled = await samplePageScript(pdfPath, pages, workDir, signal);
+  // For a language written in two scripts, a page printed in another one does not end the search
+  const sampled = await samplePageScript(pdfPath, pages, workDir, signal, language ? readsScript(language) : undefined);
   if (language) {
     const chosen = await chooseScriptPack(language, sampled, installed, {
       pdfPath,
