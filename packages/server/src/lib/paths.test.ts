@@ -14,6 +14,7 @@ const SPAWNED = [
   "synthesize_bgtts.py",
   "synthesize_piper_tts.py",
   "synthesize_mms_tts.py",
+  "synthesize_sr_tts.py",
   "synthesize_say_tts.py",
   "synthesize_pocket_tts.py",
   "embed_bge_m3.py",

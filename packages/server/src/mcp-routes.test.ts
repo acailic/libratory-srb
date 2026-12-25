@@ -228,6 +228,11 @@ describe("/mcp", () => {
     // An engine whose env setup never built is not offered
     expect(bgIds).toContain("bg-piper:dimitar");
     expect(bgIds).not.toContain("bg-bgtts:female");
+    const serbian = parse(await client.callTool({ name: "list_voices", arguments: { language: "sr" } }));
+    const srIds = serbian.map((v: { id: string }) => v.id);
+    expect(srIds).toContain("sr-styletts2:dragana");
+    expect(serbian.find((v: { id: string }) => v.id === "sr-styletts2:dragana"))
+      .toMatchObject({ language: "sr", wordTiming: true, supportsSpeed: false, engine: "narrators", native: true });
     expect(all.find((v: { id: string }) => v.id === "kokoro:af_heart")).toMatchObject({ native: null });
   });
 

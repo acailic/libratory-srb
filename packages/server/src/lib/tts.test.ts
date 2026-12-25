@@ -40,6 +40,14 @@ describe("parseTtsVoice", () => {
     expect(parseTtsVoice("bg-piper:dimitar")).toEqual({ engine: "bg-piper", voice: "dimitar", raw: "bg-piper:dimitar" });
   });
 
+  it("parses the nine Serbian StyleTTS2 narrators and refuses others under the prefix", () => {
+    for (const voice of ["dragana", "fisherman", "businessman", "student", "vendor", "librarian", "girl", "instructor", "presenter"]) {
+      expect(parseTtsVoice(`sr-styletts2:${voice}`)).toEqual({ engine: "sr-styletts2", voice, raw: `sr-styletts2:${voice}` });
+    }
+    expect(() => parseTtsVoice("sr-styletts2:")).toThrow(/unsupported voice/i);
+    expect(() => parseTtsVoice("sr-styletts2:someone-else")).toThrow(/unsupported voice/i);
+  });
+
   it("parses loudkit's CC0 voices and refuses the CC-BY readers it ships beside them", () => {
     expect(parseTtsVoice("loudkit:thorsten")).toEqual({ engine: "loudkit", voice: "thorsten", raw: "loudkit:thorsten" });
     // LibriVox-derived readers who never agreed to voice cloning; the release has them, Libratory does not
@@ -151,6 +159,10 @@ describe("getPreviewTextForVoice", () => {
     expect(await getPreviewTextForVoice("kokoro:af_heart", "hr")).toMatch(/tihom proljetnom jutru/i);
   });
 
+  it("previews a Serbian narrator in Serbian without being asked for a language", async () => {
+    expect(await getPreviewTextForVoice("sr-styletts2:dragana")).toMatch(/тихом пролећном јутру/);
+  });
+
   it("matches Cartesia preview text to the voice language", async () => {
     expect(await getPreviewTextForVoice("cartesia:bg-voice-uuid")).toMatch(/пролетна|утрин/i);
     expect(await getPreviewTextForVoice("cartesia:unknown-voice")).toMatch(/quick brown fox/i);
@@ -170,6 +182,10 @@ describe("voiceSupportsSpeed", () => {
 
   it("disables speed control for the Meta MMS Bulgarian voice", () => {
     expect(voiceSupportsSpeed("bg-mms:bul")).toBe(false);
+  });
+
+  it("disables speed control for the Serbian StyleTTS2 narrators, which have no speed parameter", () => {
+    expect(voiceSupportsSpeed("sr-styletts2:dragana")).toBe(false);
   });
 
   it("disables speed control for Pocket TTS, which has no speed parameter", () => {

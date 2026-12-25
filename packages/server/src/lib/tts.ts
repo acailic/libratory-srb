@@ -6,7 +6,7 @@ import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { env } from "../env.ts";
-import { chunkTextForTts, SENTENCE_CHUNKS } from "./tts-chunks.ts";
+import { chunkTextForTts, SENTENCE_CHUNKS, type ChunkLimits } from "./tts-chunks.ts";
 import { dropStaleChunks } from "./chunk-previews.ts";
 import { synthesize as kokoroSynthesize, KokoroAbortedError } from "./kokoro.ts";
 import { resolveSayVoice } from "./say-voices.ts";
@@ -14,7 +14,7 @@ import { cartesiaSynthesize, CartesiaAbortedError, findCartesiaVoice } from "./c
 import { elevenlabsSynthesize, ElevenLabsAbortedError, findElevenLabsVoice } from "./elevenlabs.ts";
 import { POCKET_SCRIPT, parsePocketVoice, pocketLanguageArgs, pocketPython, resolvePocketVoiceArg } from "./pocket.ts";
 import { scriptPath } from "./paths.ts";
-import { ENGINE_PREFIXES, loudkitVoiceLanguage, type LocalEngine } from "./voice-catalog.ts";
+import { ENGINE_PREFIXES, loudkitVoiceLanguage, SR_VOICES, type LocalEngine } from "./voice-catalog.ts";
 
 const CONDA_BIN = env.CONDA_ENV_PATH;
 const BG_MMS_SCRIPT = scriptPath("synthesize_mms_tts.py");
@@ -22,6 +22,7 @@ const SAY_SCRIPT = scriptPath("synthesize_say_tts.py");
 const BGTTS_SCRIPT = scriptPath("synthesize_bgtts.py");
 const PIPER_SCRIPT = scriptPath("synthesize_piper_tts.py");
 const LOUDKIT_SCRIPT = scriptPath("synthesize_loudkit.py");
+const SR_SCRIPT = scriptPath("synthesize_sr_tts.py");
 
 // Read on every call, not cached: building a venv with setup must show up without a restart.
 export function installedLocalEngines(): Record<LocalEngine, boolean> {
@@ -50,7 +51,7 @@ type SynthesizeOptions = {
 };
 
 type ParsedTtsVoice = {
-  engine: "kokoro" | "bg-mms" | "bg-bgtts" | "bg-piper" | "say" | "cartesia" | "elevenlabs" | "pocket" | "loudkit";
+  engine: "kokoro" | "bg-mms" | "bg-bgtts" | "bg-piper" | "sr-styletts2" | "say" | "cartesia" | "elevenlabs" | "pocket" | "loudkit";
   voice: string;
   raw: string;
 };
@@ -60,6 +61,10 @@ const noopProgress: ProgressFn = async () => {};
 
 const ENGLISH_PREVIEW_TEXT = "The quick brown fox jumps over the lazy dog. A wonderful serenity has taken possession of my entire soul, like these sweet mornings of spring which I enjoy with my whole heart.";
 const BULGARIAN_PREVIEW_TEXT = "В тиха пролетна утрин светът изглеждаше мек и ясен, а гласът на разказвача трябваше да носи спокойствие, ритъм и увереност през всяка страница.";
+
+// The model's context is 254 phonemes; a standard 240-character Cyrillic chunk transliterates to
+// more than that, so this engine chunks at 180 characters. Its own limits, no other engine's.
+const SR_CHUNKS: ChunkLimits = { maxChars: 180, minChars: 40 };
 
 // A preview that reads English in a German voice tells you nothing about how German will sound —
 // and sounds plausible enough to be mistaken for working. One sentence per language instead.
@@ -125,6 +130,7 @@ function firstSentence(text: string): string {
 const BG_MMS_VOICES = new Set(["bul"]);
 const BG_BGTTS_VOICES = new Set(["female", "male", "male2"]);
 const BG_PIPER_VOICES = new Set(["dimitar"]);
+const SR_STYLETTS2_VOICES = new Set<string>(SR_VOICES);
 // Installed system voices are discovered at synthesis time; ids only need to be safe slugs
 const SAY_VOICE_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 // Cartesia voice ids are UUIDs from the live library
@@ -183,6 +189,14 @@ export function parseTtsVoice(rawVoice: string): ParsedTtsVoice {
       throw new Error(`Unsupported voice ID: ${rawVoice}`);
     }
     return { engine: "bg-piper", voice, raw: rawVoice };
+  }
+
+  if (rawVoice.startsWith("sr-styletts2:")) {
+    const voice = rawVoice.slice("sr-styletts2:".length);
+    if (!SR_STYLETTS2_VOICES.has(voice)) {
+      throw new Error(`Unsupported voice ID: ${rawVoice}`);
+    }
+    return { engine: "sr-styletts2", voice, raw: rawVoice };
   }
 
   if (rawVoice.startsWith("say:")) {
@@ -263,6 +277,15 @@ export async function getPreviewTextForVoice(voice: string, language: string | n
   if (resolved.engine === "elevenlabs") {
     const elevenVoice = await findElevenLabsVoice(resolved.voice);
     return firstSentence(previewTextFor(elevenVoice?.language.split(/[_-]/)[0]?.toLowerCase() ?? "en"));
+  }
+  if (resolved.engine === "sr-styletts2") {
+    return previewTextFor("sr");
+  }
+  // The three Bulgarian engines share the text below; an engine added to the union without a
+  // branch must fail here, not read Bulgarian
+  if (resolved.engine !== "bg-mms" && resolved.engine !== "bg-bgtts" && resolved.engine !== "bg-piper") {
+    const unhandled: never = resolved.engine;
+    throw new Error(`unhandled TTS engine: ${unhandled}`);
   }
   return BULGARIAN_PREVIEW_TEXT;
 }
@@ -434,6 +457,28 @@ export async function synthesize({ inputText, outputPath, voice, speed, chunkPre
     return;
   }
 
+  if (resolved.engine === "sr-styletts2") {
+    await synthesizeChunkedBackend({
+      backendName: "Serbian StyleTTS2",
+      scriptPath: SR_SCRIPT,
+      inputText,
+      outputPath,
+      voice: resolved.voice,
+      speed,
+      chunkPreviewDir,
+      chunkPreviewUrlBase,
+      chunkLimits: SR_CHUNKS,
+      log,
+      onProgress,
+      signal,
+    });
+    return;
+  }
+
+  if (resolved.engine !== "bg-mms") {
+    const unhandled: never = resolved.engine;
+    throw new Error(`unhandled TTS engine: ${unhandled}`);
+  }
   await synthesizeChunkedBackend({
     backendName: "Bulgarian MMS",
     scriptPath: BG_MMS_SCRIPT,
@@ -461,6 +506,7 @@ async function synthesizeChunkedBackend({
   speedLabel = "fixed speed",
   chunkPreviewDir = null,
   chunkPreviewUrlBase = null,
+  chunkLimits = SENTENCE_CHUNKS,
   log = noopLog,
   onProgress = noopProgress,
   signal,
@@ -472,8 +518,9 @@ async function synthesizeChunkedBackend({
   missingHint?: string;
   extraArgs?: string[];
   speedLabel?: string;
+  chunkLimits?: ChunkLimits;
 }): Promise<void> {
-  const chunks = chunkTextForTts(inputText, SENTENCE_CHUNKS);
+  const chunks = chunkTextForTts(inputText, chunkLimits);
   if (chunks.length === 0) {
     throw new Error("Narrator input is empty after chunking");
   }
@@ -541,6 +588,8 @@ async function synthesizeChunkedBackend({
           void onProgress(data.chunk, data.totalChunks);
         } else if (data.type === "done") {
           void log(`Synthesis complete — ${data.audioSeconds}s of audio in ${data.chunks} chunks`);
+        } else if (data.type === "notice") {
+          void log(data.message);
         }
       } catch {
         // Ignore non-JSON stdout.
