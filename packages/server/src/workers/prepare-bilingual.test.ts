@@ -6,7 +6,7 @@ import path from "node:path";
 import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDb, resetDb, row, ensureGraphileTables } from "../../test/setup.ts";
-import { books, chapters, chapterVariants, bilingualPreparations } from "../schema.ts";
+import { books, chapters, chapterVariants, bilingualPreparations, documents } from "../schema.ts";
 import { textRevision } from "../lib/bilingual-format.ts";
 import { writeSyncMap, syncMapPath } from "../lib/sync-map.ts";
 import type { PrepareBilingualPayload } from "./prepare-bilingual.ts";
@@ -21,6 +21,12 @@ vi.mock("../lib/llm.ts", () => ({ resolveLlm: async () => ({ def: { key: "test-m
 vi.mock("graphile-worker", () => ({ quickAddJob: queue }));
 vi.mock("../lib/bilingual-links.ts", async (original) => ({ ...await original<object>(), requestWordLinks: requestLinks }));
 import { z } from "zod";
+// The EPUB is rendered by the Vivliostyle CLI, which needs a browser; a minimal, well-formed
+// EPUB stands in for its build. Building and reading it needs `zip` and `unzip`.
+vi.mock("../lib/vivliostyle.ts", async () => {
+  const { writeMinimalEpub } = await import("../../test/minimal-epub.ts");
+  return { buildDocument: vi.fn(async () => {}), buildChapterEpub: writeMinimalEpub };
+});
 import { booksRouter } from "../routes/books.ts";
 import { bilingualRouter } from "../routes/bilingual.ts";
 import { prepareBilingual } from "./prepare-bilingual.ts";
@@ -31,11 +37,12 @@ import { buildP2afLayer, buildTextP2afLayer } from "../lib/p2af.ts";
 import { buildCues } from "../lib/reader-doc.ts";
 import { buildReadaloudEpub } from "../lib/readaloud-epub.ts";
 import { attachTextReaderLayer } from "../lib/epub-reader-layer.ts";
-import { bookTmpDir } from "../lib/paths.ts";
+import { bookOutputDir, bookTmpDir } from "../lib/paths.ts";
 import * as bilingualDocuments from "../lib/bilingual-document.ts";
 import { appendLog } from "../lib/log.ts";
 import * as segmentation from "../lib/bilingual-segment.ts";
 import { sweepStrandedWork } from "./sweep.ts";
+import { assembleDocument } from "./assemble-document.ts";
 
 const caller = bilingualRouter.createCaller({});
 const source = "Hello world.", target = "Hallo Welt.";
@@ -65,6 +72,8 @@ beforeEach(async () => {
 afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
   await rm(bookTmpDir(bookId), { recursive: true, force: true });
+  // The bilingual export's file, written under the data directory like any export's
+  await rm(bookOutputDir(bookId), { recursive: true, force: true });
 });
 
 describe("bilingual jobs and publication", () => {
@@ -163,6 +172,30 @@ describe("bilingual jobs and publication", () => {
     // A text EPUB's layer takes the tag its export resolved too
     expect((await buildTextP2afLayer(book, [{ id: chapterId, index: 0, title: "Hello", text: source }], [], "sr")).manifest.book.language).toBe("sr");
   });
+
+  it("gives a bilingual EPUB without pages one tag, in its package and in the layer beside it", async () => {
+    // The wiring the case above leaves to the worker: the package is rendered from what the
+    // builder resolved, and the layer attached beside it is the one the builder made. A book with
+    // no language and a Cyrillic source — the letters say Serbian, twice.
+    // One sentence: the fixture's embedder answers two texts, a sentence a side
+    const cyrillicSource = "Јутро је било мирно и хладно, људи су шетали ћутке и сатови су ударали тринаест.";
+    await getDb().update(books).set({ language: null }).where(eq(books.id, bookId));
+    await getDb().update(chapters).set({ rawText: cyrillicSource, cleanText: cyrillicSource, selected: true }).where(eq(chapters.id, chapterId));
+    await paired();
+
+    await assembleDocument(
+      { bookId, format: "epub-bilingual", language: "German", bilingual: { sourceAudio: false, targetAudio: false } },
+      { addJob: (async () => {}) as never },
+    );
+
+    const [document] = await getDb().select().from(documents).where(eq(documents.bookId, bookId));
+    if (!document) throw new Error("no document was exported");
+    const entry = async (name: string) => (await promisify(execFile)("unzip", ["-p", document.outputPath, name])).stdout;
+    expect((await entry("OEBPS/package.opf")).match(/<dc:language>([^<]+)<\/dc:language>/)?.[1]).toBe("sr");
+    expect(JSON.parse(await entry("OEBPS/p2af/book.json")).book.language).toBe("sr");
+    // The pairing travelled with the texts
+    expect(JSON.parse(await entry("OEBPS/p2af/book.json")).chapters[0].bilingual).toHaveLength(1);
+  }, 60_000);
 
   it.each([[false, false], [true, false], [false, true], [true, true]])("exports chosen bilingual recordings: original %s, translation %s", async (sourceAudio, targetAudio) => {
     const audio = path.join(dir, "source.m4a"), translated = path.join(dir, "target.m4a");

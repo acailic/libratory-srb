@@ -216,6 +216,7 @@ async function assembleReadaloud(
   let candidates: Candidate[];
   let laneKind: "translation" | "transform" | undefined;
   let originals: { index: number; title: string; customText: string | null; cleanText: string | null; rawText: string | null }[] = [];
+  let laneDocuments: DocumentChapter[] = [];
   if (language) {
     const rows = await db
       .select({
@@ -224,6 +225,7 @@ async function assembleReadaloud(
         index: chapters.index,
         originalTitle: chapters.title,
         translatedTitle: chapterVariants.title,
+        translatedText: chapterVariants.text,
         audioPath: chapterVariants.audioPath,
         durationMs: chapterVariants.audioDurationMs,
         audioStatus: chapterVariants.audioStatus,
@@ -239,6 +241,9 @@ async function assembleReadaloud(
       .orderBy(asc(chapters.index));
     // One key is one lane, so the first row's kind is the lane's
     laneKind = rows[0]?.kind;
+    laneDocuments = rows
+      .filter((r) => r.translatedText.trim())
+      .map((r) => ({ index: r.index, title: r.translatedTitle ?? r.originalTitle, text: r.translatedText, originalTitle: r.originalTitle, originalText: "" }));
     candidates = rows
       .filter((r) => r.audioStatus === "done")
       .map((r) => ({
@@ -311,10 +316,11 @@ async function assembleReadaloud(
   await log(`Building synced EPUB (${readaloudChapters.length} chapters, read-along narration)`);
   try {
     // One resolution for the export: the EPUB's package and the reader layer beside it say the same
-    // thing. A lane answers from its key (a rewrite from the book's language); with no lane the
-    // original text answers, the way the text exports read it.
+    // thing. A lane answers from its key (a rewrite from the book's language) and, where that says
+    // nothing, from its own text — as the original's does with no lane; the text exports read it
+    // the same way.
     const writtenIn = language
-      ? readaloudLanguage({ kind: laneKind, key: language }, book.language)
+      ? documentLanguage(readaloudLanguage({ kind: laneKind, key: language }, book.language), laneDocuments)
       : documentLanguage(exportLanguage(null, book.language), asDocumentChapters(originals));
     await buildReadaloudEpub({
       title: book.title,
