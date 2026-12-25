@@ -6,8 +6,13 @@ import { env } from "../env.ts";
 import { scriptPath } from "./paths.ts";
 import { DownloadTracker } from "./downloads.ts";
 
+// The ids scripts/models.py reports — the same four model-bundles.test.ts asserts exist there. A
+// bare string let a typo'd gate id compile and quietly leave the feature open.
+export const MODEL_BUNDLE_IDS = ["extraction", "search", "bulgarian", "serbian"] as const;
+export type ModelBundleId = (typeof MODEL_BUNDLE_IDS)[number];
+
 export type ModelBundle = {
-  id: string;
+  id: ModelBundleId;
   label: string;
   unlocks: string;
   approxMb: number;
@@ -122,13 +127,13 @@ export async function listModelBundles(): Promise<ModelBundle[]> {
 
 // Whether a gated feature can run at all. The client gate (useModelBundle) stops someone asking
 // for it; this stops a job that was queued before the download existed from failing loudly.
-export async function bundleInstalled(id: string): Promise<boolean> {
+export async function bundleInstalled(id: ModelBundleId): Promise<boolean> {
   return readStatus()
     .then((bundles) => bundles.some((b) => b.id === id && b.installed))
     .catch(() => false);
 }
 
-export function startBundleDownload(id: string): { started: boolean } {
+export function startBundleDownload(id: ModelBundleId): { started: boolean } {
   return downloads.start(id, python(), [modelsScript(), "--download", id], () => {
     cache = null;
     void onBundleInstalled?.(id);

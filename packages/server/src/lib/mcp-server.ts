@@ -12,7 +12,7 @@ import { and, asc, desc, eq, ilike, inArray, isNull, ne, sql } from "drizzle-orm
 import { createPdfBook, ensurePdfDir, newPdfBookId, pdfFileName, MAX_LANGUAGE_CHARS } from "./pdf-books.ts";
 import { modelKeySchema } from "./llm.ts";
 import { listAllVoices } from "./voice-list.ts";
-import { bundleInstalled, listModelBundles, readCapabilities, startBundleDownload } from "./model-bundles.ts";
+import { bundleInstalled, listModelBundles, MODEL_BUNDLE_IDS, readCapabilities, startBundleDownload } from "./model-bundles.ts";
 import { SURYA_BUNDLE } from "./ocr-surya.ts";
 import { listOcrLanguages, missingPacksForIso, packCodeSchema, startPackDownload } from "./tessdata.ts";
 import { listPocketLanguages } from "./pocket-languages.ts";
@@ -852,8 +852,12 @@ export function createMcpServer(profileId: string, { origin }: { origin?: string
     },
     async ({ kind, id }) => {
       switch (kind) {
-        case "bundle":
-          return json(startBundleDownload(id));
+        case "bundle": {
+          // The wire takes any string; the bundle ids are a union from here on
+          const bundle = MODEL_BUNDLE_IDS.find((candidate) => candidate === id);
+          if (!bundle) throw new Error(`No model bundle "${id}" — one of: ${MODEL_BUNDLE_IDS.join(", ")}`);
+          return json(startBundleDownload(bundle));
+        }
         case "ocrLanguage": {
           const wanted = id.toLowerCase();
           const languages = await listOcrLanguages();

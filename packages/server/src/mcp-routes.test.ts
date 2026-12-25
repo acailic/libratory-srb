@@ -37,6 +37,7 @@ vi.mock("./lib/model-bundles.ts", () => ({
   listModelBundles: async () => [{ id: "extraction", label: "Marker/Surya", unlocks: "full extraction", approxMb: 5100, appleSiliconOnly: false, installed: true, downloading: false, progress: null, error: null }],
   bundleInstalled: async () => true,
   readCapabilities: async () => ({ cuda: false }),
+  MODEL_BUNDLE_IDS: ["extraction", "search", "bulgarian", "serbian"],
   startBundleDownload: () => ({ started: true }),
 }));
 
@@ -267,6 +268,17 @@ describe("/mcp", () => {
     expect(fetched).toMatchObject({ title: "ПРЕДГОВОР", text: "Edited", textSource: "custom", selected: false });
     const nothing = await client.callTool({ name: "update_chapter", arguments: { id: chapter!.id } });
     expect(nothing.isError).toBe(true);
+  });
+
+  it("starts a download only for a bundle that exists", async () => {
+    const client = await connect(await listen());
+
+    expect(parse(await client.callTool({ name: "start_download", arguments: { kind: "bundle", id: "serbian" } }))).toEqual({ started: true });
+
+    // A typo on the wire must not start a download of nothing
+    const typo = await client.callTool({ name: "start_download", arguments: { kind: "bundle", id: "serbin" } });
+    expect(typo.isError).toBe(true);
+    expect((typo.content as Array<{ text: string }>)[0]?.text).toMatch(/No model bundle "serbin"/);
   });
 
   it("wait_for_book returns at the timeout with the current state", async () => {
