@@ -143,8 +143,8 @@ export function startBundleDownload(id: ModelBundleId): { started: boolean } {
 // Set by the worker layer at boot. A bundle arriving is not just a state change — books that were
 // dropped in before the download exist, and were parked rather than failed, have to be picked up.
 // Without this, "waiting" would be a politer way of saying nothing ever happens.
-let onBundleInstalled: ((id: string) => Promise<void>) | null = null;
+let onBundleInstalled: ((id: ModelBundleId) => Promise<void>) | null = null;
 
-export function whenBundleInstalled(fn: (id: string) => Promise<void>): void {
+export function whenBundleInstalled(fn: (id: ModelBundleId) => Promise<void>): void {
   onBundleInstalled = fn;
 }

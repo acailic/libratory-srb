@@ -159,7 +159,7 @@ BUNDLES = [
     },
     {
         "id": "serbian",
-        "label": "Serbian voice — Dragana and eight more narrators",
+        "label": "Serbian voice",
         "unlocks": "Dragana and eight more narrators for Serbian, Cyrillic and Latin, with every word timed",
         "approxMb": 305,
         "installed": lambda: _hf_revision_cached(SR_REPO, SR_REVISION, SR_FILES),

@@ -3,7 +3,7 @@ import { run, makeWorkerUtils, type Runner, type TaskList } from "graphile-worke
 import { sql } from "drizzle-orm";
 import { db } from "../db.ts";
 import { books } from "../schema.ts";
-import { whenBundleInstalled } from "../lib/model-bundles.ts";
+import { whenBundleInstalled, type ModelBundleId } from "../lib/model-bundles.ts";
 import { extract } from "./extract.ts";
 import { normalize } from "./normalize.ts";
 import { synthesize } from "./synthesize.ts";
@@ -121,7 +121,7 @@ let currentRunners = new Map<PoolName, Runner>();
 // were parked as "waiting" rather than failed, and this is what makes that promise good. The
 // download notice says "this unlocks itself when it lands, no restart" — for extraction the user
 // clicks a button afterwards, but nobody is going to re-upload a book to get it indexed.
-async function requeueWaitingWork(id: string): Promise<void> {
+async function requeueWaitingWork(id: ModelBundleId): Promise<void> {
   if (id !== "search") return;
   const waiting = await db
     .select({ id: books.id })
