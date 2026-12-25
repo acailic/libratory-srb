@@ -18,10 +18,10 @@ import sys
 from pathlib import Path
 
 
-def _hf_cached(repo_id: str, allow_patterns=None) -> bool:
+def _hf_cached(repo_id: str, allow_patterns=None, revision=None) -> bool:
     from huggingface_hub import snapshot_download
     try:
-        path = snapshot_download(repo_id, local_files_only=True, allow_patterns=allow_patterns)
+        path = snapshot_download(repo_id, local_files_only=True, allow_patterns=allow_patterns, revision=revision)
     except Exception:
         return False
     # snapshot_download returns as soon as the snapshot folder exists, which happens seconds into
@@ -39,14 +39,45 @@ def _has_partial_blobs(snapshot: Path) -> bool:
     return any(not f.exists() for f in snapshot.rglob("*") if f.is_symlink())
 
 
-def _hf_fetch(repo_id: str, allow_patterns=None) -> None:
+def _hf_fetch(repo_id: str, allow_patterns=None, revision=None) -> None:
     from huggingface_hub import snapshot_download
-    snapshot_download(repo_id, allow_patterns=allow_patterns)
+    snapshot_download(repo_id, allow_patterns=allow_patterns, revision=revision)
 
 
 def _hf_repo_dir(repo_id: str) -> Path:
     from huggingface_hub.constants import HF_HUB_CACHE
     return Path(HF_HUB_CACHE) / ("models--" + repo_id.replace("/", "--"))
+
+
+# The Serbian StyleTTS2 narrators: one repo, one pinned revision, ten files. The status check and
+# the download both name the revision, because the narrator reads that revision and a status check
+# of the default branch would not see it.
+SR_REPO = "adlinga/styletts2-76m-serbian"
+SR_REVISION = "5b451e8a938f94b4c38b6158fc72be74c67a0a09"
+SR_PATTERNS = ["model.safetensors", "voices/*.safetensors"]
+# Mirrors VOICES in sr_styletts2/serbian_tts.py, restated because that module imports torch; every
+# name here is a file of SR_FILES and so of SR_PATTERNS too — the status could never turn true else.
+SR_VOICES = ("dragana", "fisherman", "businessman", "student", "vendor", "librarian", "girl", "instructor", "presenter")
+SR_FILES = ["model.safetensors", *(f"voices/{voice}.safetensors" for voice in SR_VOICES)]
+
+
+def _hf_revision_cached(repo_id: str, revision: str, filenames) -> bool:
+    """Whether every named file of one revision sits in the hub cache.
+
+    snapshot_download(local_files_only) answers as soon as the snapshot folder exists, which is
+    what _hf_cached's partial-blob check guards against; try_to_load_from_cache answers per file,
+    which is what a 305 MB bundle's download button needs — a half-finished fetch is not a voice.
+    """
+    try:
+        from huggingface_hub import try_to_load_from_cache
+        for filename in filenames:
+            # try_to_load_from_cache answers a cached path (a str), the _CACHED_NO_EXIST sentinel
+            # for a cached "not on hub", or None — only a path counts as installed.
+            if not isinstance(try_to_load_from_cache(repo_id, filename, revision=revision), str):
+                return False
+    except Exception:
+        return False
+    return True
 
 
 def _bytes_on_disk(paths) -> int:
@@ -125,6 +156,15 @@ BUNDLES = [
         "installed": lambda: _hf_cached("facebook/mms-tts-bul"),
         "download": lambda: _hf_fetch("facebook/mms-tts-bul"),
         "cacheDirs": lambda: [_hf_repo_dir("facebook/mms-tts-bul")],
+    },
+    {
+        "id": "serbian",
+        "label": "Serbian voice — Dragana and eight more narrators",
+        "unlocks": "Dragana and eight more narrators for Serbian, Cyrillic and Latin, with every word timed",
+        "approxMb": 305,
+        "installed": lambda: _hf_revision_cached(SR_REPO, SR_REVISION, SR_FILES),
+        "download": lambda: _hf_fetch(SR_REPO, allow_patterns=SR_PATTERNS, revision=SR_REVISION),
+        "cacheDirs": lambda: [_hf_repo_dir(SR_REPO)],
     },
 ]
 
