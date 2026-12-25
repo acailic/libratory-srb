@@ -115,7 +115,7 @@ exists under its own name `/tmp/libratory-espeak-sr-<uid>`; `q w x y` left as wr
 letter no table claims left as written; the protective layer runs on **every** chunk, and what the
 phonemiser refuses is spelled out in words or dropped and named — never kept for it to decide
 (corrected 2026-12-25 after measuring what it does; Task 2 says what and why); `°C`/`°F` spelled
-out; a `notice` event on a rewritten chunk; a chunk with nothing to say is silence; peak
+out; a `notice` event on a rewritten chunk; a chunk with nothing to say is a 500 ms pause; peak
 normalisation per chunk kept — loudness may vary between chunks, something to listen for on the
 first whole book; a cached English preview of a Serbian/Croatian macOS voice stays until deleted
 by hand from `data/previews/`.
@@ -206,37 +206,47 @@ task ends green.
 
 ### Task 2: The protective layer — `text_guard.py`
 
-**Superseded 2026-12-25 — do not implement from the code below.** The design here (phonemise as
-written, rewrite only when that raises) was corrected after measuring the phonemiser: it names
-emoji aloud, spells a ligature's Unicode name, reads `²` as "two" and swallows `№` `①` `•` without
-raising, and it refuses `½ ¼ ⅓ ± ≈ ≠` and the typographic minus. The rewrite runs on every chunk
-now, spells out what a Serbian reader says in words, and answers `([], "", notice)` for a chunk
-with nothing to say. The section is rewritten with the final code once that review is done; until
-then `scripts/sr_styletts2/text_guard.py` and its two test files in the tree are the contract.
+**Rewritten 2026-12-25, after a measurement.** The first design of this task phonemised a chunk as
+written and rewrote it only when the phonemiser raised. Its code also failed its own tests twice
+(`unicodedata.category` compared by its first letter, so digits and currency signs were dropped; a
+test fake that contradicted its own expectation), and its review found `25°C` glued into
+`25stepeni` and a drop rule that removed fractions and operators. Before correcting it, the
+controller ran 153 strings through the real phonemiser — the vendored `SerbianG2P` in the main
+`.venv`:
 
-`SerbianG2P.phonemize_transcript(text, {})` raises `ValueError` the moment espeak emits a phone
-outside the model's inventory — a French diacritic, a Russian letter, `°C`. The layer's contract,
-from the spec: a chunk is phonemised **as written** first; only when that raises is the text
-rewritten and tried again; if the rewrite still fails, the chunk is split into sentences to name
-the guilty one, and the chapter fails with that sentence in the error. Nothing is skipped
-silently. Standard library only, so any `python3` tests it.
+- it **refuses** `½ ¼ ⅓ ± ≈ ≠ ß þ ð`, the typographic minus and Arabic, Hebrew and Chinese letters
+  (`ValueError: Unhandled eSpeak phone '(en)'`);
+- it **reads** `×` as "puta", `÷` as "podeljeno", `=` as "jednako", `45°` as "stepen" and `VIII` as
+  "rimsko osam";
+- it **swallows** `№ ① • ∞ ¥` without a sound;
+- and it **speaks garbage with no error**: an emoji by its name, a ligature by its Unicode name,
+  `™` as "zig", `²` as "dva", `Ⅷ` as the digits of its code point, `ь` as "meki znak".
+
+So the layer runs on every chunk: what a Serbian reader says in words is spelled out, what eSpeak
+reads stays, and the rest is dropped and named in the notice. A chunk with nothing to say — a
+`* * *` scene break — is silence, not a failed chapter; Task 6 writes it so. The first version's
+letter sets had each lost a letter (`š` in the first, `s` in the rewrite) to a rule further down,
+so both alphabets are pinned letter for letter. This section carries the final code; the contract
+in full is the module's docstrings and the two test files.
 
 **Files:**
 - Create: `scripts/sr_styletts2/__init__.py`
 - Create: `scripts/sr_styletts2/text_guard.py`
-- Test: `packages/server/src/lib/sr-text-guard.test.ts` (new)
+- Test: `packages/server/src/lib/sr-text-guard.test.ts` (new — the system `python3`, a fake `read`)
+- Test: `packages/server/src/lib/sr-text-guard-g2p.test.ts` (new — the main interpreter and the real
+  phonemiser; no model weights)
 
 **Interfaces:**
 - Consumes: nothing but the standard library.
-- Produces (later tasks): `speakable(text, read) -> (pieces, spoken, rewritten)` where `read` is
-  the narrator's `value -> (phoneme pieces, spoken text)` and `rewritten` is `""` or a
-  `describe_rewrite` line; `Unspeakable(RuntimeError)` whose message names the sentence;
-  `protect(text) -> str`; `split_sentences(text) -> list[str]`;
-  `describe_rewrite(before, after) -> str`.
+- Produces (later tasks): `speakable(text, read) -> (pieces, spoken, rewritten)`, where `read` is
+  the narrator's `value -> (phoneme pieces, spoken text)` and `rewritten` is `""` or the notice;
+  `([], "", rewritten)` for a chunk with no letter and no digit; `Unspeakable(RuntimeError)` whose
+  attributes are `sentence`, `position`, `total`, `reason` and `more`; `protect(text) -> str`;
+  `split_sentences(text) -> list[str]`.
 
-- [ ] **Step 1: Write the failing test**
+- [ ] **Step 1: The tests**
 
-Create `packages/server/src/lib/sr-text-guard.test.ts`:
+`packages/server/src/lib/sr-text-guard.test.ts`:
 
 ```ts
 import { spawnSync } from "node:child_process";
@@ -245,12 +255,13 @@ import { describe, expect, it } from "vitest";
 import { scriptPath } from "./paths.ts";
 
 // text_guard.py is standard library only, so the system python3 runs it — the phonemiser the
-// guard sits in front of is faked, the way phoneme-words.test.ts fakes espeak.
+// guard sits in front of is faked, the way phoneme-words.test.ts fakes espeak. The real
+// phonemiser answers in sr-text-guard-g2p.test.ts.
 function guard(program: string, input: Record<string, unknown>): Record<string, unknown> {
   const header = `
 import json, sys
 sys.path.insert(0, ${JSON.stringify(scriptPath(""))})
-from sr_styletts2.text_guard import protect, describe_rewrite, split_sentences, speakable
+from sr_styletts2.text_guard import protect, split_sentences, speakable
 data = json.load(sys.stdin)
 `;
   const run = spawnSync("python3", ["-c", header + program], { input: JSON.stringify(input), encoding: "utf-8" });
@@ -258,71 +269,194 @@ data = json.load(sys.stdin)
   return JSON.parse(run.stdout || "{}") as Record<string, unknown>;
 }
 
+function protect(text: string): unknown {
+  return guard(`print(json.dumps({"out": protect(data["text"])}))`, { text }).out;
+}
+
 describe("text_guard.protect", () => {
-  it("keeps Serbian letters, digits, punctuation, currency and the operators the normaliser reads", () => {
-    const text = "АБВ абв Ѕѕ 12,5% € 3 + 4 — крв.";
-    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text }).out).toBe(text);
-  });
-
-  it("maps Cyrillic letters outside the alphabet by sound, keeping case", () => {
-    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "Щука Ёлка" }).out).toBe("Штука Јолка");
-    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "ъ Ъ" }).out).toBe(" ");
-  });
-
-  it("gives Latin letters their nearest Serbian spelling, and the rest their bare base letter", () => {
-    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "Øßæðþłǈŋħ" }).out).toBe("OssaedtlLjnh");
-    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "Wolfgang Gödel i François" }).out)
-      .toBe("Wolfgang Godel i Francois");
-  });
-
-  it("leaves q w x y as written", () => {
-    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "Wolfgang Quxley" }).out).toBe("Wolfgang Quxley");
-  });
-
-  it("spells out °C and °F, maps a typographic minus, drops a lone °", () => {
-    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "било је −5 °C." }).out)
-      .toBe("било је -5 stepeni Celzijusa.");
-    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "37℃" }).out).toBe("37 stepeni Celzijusa");
-    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "°" }).out).toBe("");
-  });
-
-  it("drops emoji and symbols by Unicode category, and keeps the punctuation the normaliser reads", () => {
-    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "Возња🚗①" }).out).toBe("Возња");
-    // — is category Pd: it survives, like every punctuation mark the number normaliser reads around
-    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "Возња — крв." }).out).toBe("Возња — крв.");
-    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "a\ue000b" }).out).toBe("ab");
-    expect(guard(`print(json.dumps({"out": protect(data["text"])}))`, { text: "l̩" }).out).toBe("l");
-  });
-});
-
-describe("text_guard.split_sentences", () => {
-  it("cuts after the terminator and keeps an unterminated tail as the last sentence", () => {
+  it("knows both Serbian alphabets letter for letter", () => {
+    // A letter missing from a set falls through to another rule: the first version of this layer
+    // lost š that way, and its rewrite lost s
     const r = guard(
-      `print(json.dumps({"out": [s.strip() for s in split_sentences(data["text"])]}))`,
-      { text: "Прва. Друга! Трећа? Четврта" },
+      `import sr_styletts2.text_guard as g
+print(json.dumps({"latin": sorted(g.SERBIAN_LATIN), "cyrillic": sorted(g.SERBIAN_CYRILLIC)}))`,
+      {},
     );
-    expect(r.out).toEqual(["Прва.", "Друга!", "Трећа?", "Четврта"]);
+    expect(r.latin).toEqual([...("abcčćdđefghijklmnoprsštuvzž")].sort());
+    expect(r.cyrillic).toEqual([...("абвгдђежзијклљмнњопрстћуфхцчџш")].sort());
+  });
+
+  it("leaves clean text of both scripts exactly as it went in", () => {
+    const text = "АБВ абв Ѕѕ ABC abc Čč Ćć Dždž Đđ Šš Žž 12,5% € 3 + 4 — крв.";
+    expect(protect(text)).toBe(text);
+  });
+
+  it("spells out the degree signs one space from the number, and keeps a lone °", () => {
+    expect(protect("25°C")).toBe("25 stepeni Celzijusa");
+    expect(protect("37 ℃")).toBe("37 stepeni Celzijusa");
+    expect(protect("25 °C")).toBe("25 stepeni Celzijusa");
+    expect(protect("°C")).toBe("stepeni Celzijusa"); // start of the text: no leading space
+    expect(protect("25 °F")).toBe("25 stepeni Farenhajta");
+    expect(protect("10℉")).toBe("10 stepeni Farenhajta");
+    expect(protect("45°")).toBe("45°"); // a lone ° stays: eSpeak reads it "stepen"
+  });
+
+  it("makes the typographic minus the word between digits and the hyphen anywhere else", () => {
+    expect(protect("5−3")).toBe("5 minus 3");
+    expect(protect("5 − 3")).toBe("5 minus 3");
+    expect(protect("−5")).toBe("-5");
+  });
+
+  it("turns vulgar fractions into words, with i after a whole number", () => {
+    expect(protect("½ kg брашна")).toBe("pola kg брашна");
+    expect(protect("1½ kg")).toBe("1 i po kg");
+    expect(protect("1 ½ kg")).toBe("1 i po kg");
+    expect(protect("2 ¼ шоље")).toBe("2 i jedna četvrtina шоље");
+    expect(protect("¾")).toBe("tri četvrtine");
+    expect(protect("⅔")).toBe("dve trećine");
+    expect(protect("⅓ литра")).toBe("jedna trećina литра");
+    expect(protect("⅛⅜⅝⅞")).toBe("jedna osmina tri osmine pet osmina sedam osmina");
+    expect(protect("⅕⅖⅗⅘")).toBe("jedna petina dve petine tri petine četiri petine");
+    expect(protect("⅙⅚")).toBe("jedna šestina pet šestina");
+    expect(protect("⅐⅑⅒")).toBe("jedna sedmina jedna devetina jedna desetina");
+    expect(protect("1↉ kg")).toBe("1 kg"); // ↉ has no Serbian words: dropped
+  });
+
+  it("reads superscripts as words and subscripts as digits, and drops an exponent on a number", () => {
+    expect(protect("25 km²")).toBe("25 km na kvadrat");
+    expect(protect("5 m³")).toBe("5 m na kub");
+    expect(protect("H₂O")).toBe("H2O");
+    expect(protect("x⁴")).toBe("x4");
+    expect(protect("10¹")).toBe("10"); // glued to a number it would change the number
+  });
+
+  it("undresses numbers dressed as symbols, including the Roman-numeral characters", () => {
+    expect(protect("①")).toBe("1");
+    expect(protect("⑴")).toBe("(1)");
+    expect(protect("⒈")).toBe("1.");
+    expect(protect("⑳")).toBe("20");
+    expect(protect("⓪")).toBe("0");
+    expect(protect("Ⅷ")).toBe("VIII");
+    expect(protect("ⅷ")).toBe("VIII");
+    expect(protect("глава Ⅷ")).toBe("глава VIII");
+  });
+
+  it("says the signs a Serbian reader names aloud", () => {
+    expect(protect("2×3")).toBe("2 puta 3");
+    expect(protect("2 × 3")).toBe("2 puta 3");
+    expect(protect("№5")).toBe("broj 5");
+    expect(protect("±5 метара")).toBe("plus minus 5 метара");
+    expect(protect("§ 4")).toBe("paragraf 4");
+    expect(protect("© 2024")).toBe("autorska prava 2024");
+    expect(protect("≈ 5")).toBe("približno 5");
+    expect(protect("a ≠ b")).toBe("a nije jednako b");
+    expect(protect("a ≤ b")).toBe("a manje ili jednako b");
+    expect(protect("a ≥ b")).toBe("a veće ili jednako b");
+  });
+
+  it("maps Cyrillic letters outside the alphabet by sound, keeping case, and drops the signs", () => {
+    expect(protect("Щука Ёлка")).toBe("Штука Јолка");
+    expect(protect("Краљиць")).toBe("Краљиц"); // ь joins ъ as nothing
+    expect(protect("трудъ")).toBe("труд");
+  });
+
+  it("gives Latin letters their nearest Serbian spelling, then their bare base letter", () => {
+    expect(protect("Øßæðþłǈŋħ")).toBe("OssaedtlLjnh");
+    expect(protect("Wolfgang Gödel i François")).toBe("Wolfgang Godel i Francois");
+    expect(protect("Österreich")).toBe("Osterreich");
+    expect(protect("ǿ")).toBe("o"); // as many passes as it takes: ø then the spelling table
+    expect(protect("ǽ")).toBe("ae");
+    expect(protect("ﬁlm")).toBe("film");
+    expect(protect("oﬃce")).toBe("office");
+    expect(protect("Ω")).toBe("Ω"); // outside every table after the strip: the phonemiser decides
+    expect(protect("中文")).toBe("中文");
+    expect(protect("Wolfgang Quxley")).toBe("Wolfgang Quxley"); // q w x y stay
+  });
+
+  it("keeps what the number normaliser reads, and drops the rest", () => {
+    expect(protect("Возња — крв.")).toBe("Возња — крв."); // punctuation, — included
+    expect(protect("Возња🚗")).toBe("Возња"); // emoji
+    expect(protect("™®♥★✓•▪")).toBe(""); // symbols with no Serbian word
+    expect(protect("a\ue000b")).toBe("ab"); // private use
+    expect(protect("l̩")).toBe("l"); // a combining mark
+    expect(protect("ку\u00adћа")).toBe("кућа"); // the soft hyphen, a format character
+    expect(protect("а\u200bб")).toBe("аб"); // zero-width space
+    expect(protect("\ufeffа")).toBe("а"); // byte-order mark
+    expect(protect("а\u202eб")).toBe("аб"); // bidi control
+    expect(protect("∞√→")).toBe(""); // maths symbols that are not a word here
+  });
+
+  it("collapses whitespace runs into one space with none at either end", () => {
+    expect(protect("a\nb")).toBe("a b"); // control whitespace is still whitespace
+    expect(protect("  Здраво   свете  ")).toBe("Здраво свете");
   });
 });
 
 describe("text_guard.speakable", () => {
-  it("returns a clean chunk untouched, and a rewritten one with a description", () => {
+  it("hands the phonemiser the rewritten text even when it would accept the original", () => {
     const r = guard(`
+seen = []
 def fixed(value):
-    if "ø" in value:
-        raise ValueError("Unhandled eSpeak phone 'ø'")
+    seen.append(value)
     return ["p1", "p2"], value
-pieces, spoken, rewritten = speakable(data["clean"], fixed)
-pieces2, spoken2, rewritten2 = speakable(data["dirty"], fixed)
-print(json.dumps({"clean": rewritten, "rewritten": rewritten2, "spoken": spoken2, "pieces": pieces2}))
-`, { clean: "Hons. Calu.", dirty: "Høns. Calu." });
-    expect(r.clean).toBe("");
-    expect(r.rewritten).toBe("ø→o");
-    expect(r.spoken).toBe("Hons. Calu.");
+pieces, spoken, rewritten = speakable(data["text"], fixed)
+print(json.dumps({"got": seen, "pieces": pieces, "spoken": spoken, "rewritten": rewritten}))
+`, { text: "Høns. Calu." });
+    expect(r.got).toEqual(["Hons. Calu."]); // as-written is never preferred: the rewrite runs first
     expect(r.pieces).toEqual(["p1", "p2"]);
+    expect(r.spoken).toBe("Hons. Calu.");
+    expect(r.rewritten).toBe("ø→o");
   });
 
-  it("fails the chapter naming the sentence that still cannot be spoken", () => {
+  it("returns a clean chunk with an empty notice", () => {
+    const text = "АБВ абв Ѕѕ 12,5% € 3 + 4 — крв.";
+    const r = guard(`
+def fixed(value):
+    return ["p"], value
+pieces, spoken, rewritten = speakable(data["text"], fixed)
+print(json.dumps({"rewritten": rewritten, "spoken": spoken}))
+`, { text });
+    expect(r.rewritten).toBe("");
+    expect(r.spoken).toBe(text);
+  });
+
+  it("says nothing for a chunk without a letter or a digit, and never reaches the phonemiser", () => {
+    const r = guard(`
+def never(value):
+    raise AssertionError("read must not be called")
+a = speakable("* * *", never)
+b = speakable("😀😀", never)
+print(json.dumps({"star": a, "emoji": b}))
+`, {});
+    expect(r.star).toEqual([[], "", ""]); // a scene break is silence, not a failed chapter
+    expect(r.emoji).toEqual([[], "", "😀 dropped"]);
+  });
+
+  it("reports what changed, in the notice's order", () => {
+    const notice = (text: string) =>
+      guard(`
+def fixed(value):
+    return ["p"], value
+pieces, spoken, rewritten = speakable(data["text"], fixed)
+print(json.dumps({"rewritten": rewritten}))
+`, { text }).rewritten;
+    expect(notice("−5 °C.")).toBe("°C/°F spelled out, − → -");
+    expect(notice("25°C, ½ kg")).toBe("°C/°F spelled out, ½→pola");
+    expect(notice("😀 ауто")).toBe("😀 dropped");
+    expect(notice("ﬁlm је добар.")).toBe("ﬁ→fi");
+    expect(notice("2×3")).toBe("×→puta");
+    expect(notice("25 km²")).toBe("²→na kvadrat");
+    expect(notice("ку\u00adћа")).toBe("SOFT HYPHEN dropped"); // a character that does not print is named
+    expect(notice("1½ kg")).toBe("½→i po");
+    expect(notice("2 ¼ шоље")).toBe("¼→i jedna četvrtina");
+    expect(notice("ⅷ")).toBe("ⅷ→VIII");
+    expect(notice("⑴")).toBe("⑴→(1)");
+    expect(notice("10¹")).toBe("¹ dropped");
+    expect(notice("5−3")).toBe("− → minus");
+    expect(notice("Нешта чисто.")).toBe("");
+  });
+
+  it("fails naming the first sentence that still cannot be spoken, as written", () => {
     const r = guard(`
 def never(value):
     raise ValueError("Unhandled eSpeak phone 'ç'")
@@ -330,12 +464,37 @@ try:
     speakable(data["text"], never)
     print(json.dumps({}))
 except RuntimeError as exc:
-    print(json.dumps({"named": type(exc).__name__, "message": str(exc)}))
+    print(json.dumps({"named": type(exc).__name__, "message": str(exc), "sentence": exc.sentence,
+                      "position": exc.position, "total": exc.total, "reason": exc.reason, "more": exc.more}))
 `, { text: "Høns. Çalu. Zèbre." });
     expect(r.named).toBe("Unspeakable");
     expect(r.message).toBe(
-      "the Serbian voice cannot speak sentence 1 of 3: “Hons.” (ValueError: Unhandled eSpeak phone 'ç'); 2 more sentences in this chunk fail too",
+      "the Serbian voice cannot speak sentence 1 of 3: “Høns.” (ValueError: Unhandled eSpeak phone 'ç'); 2 more sentences in this chunk fail too",
     );
+    expect(r.sentence).toBe("Høns."); // as written — the reader has to find it in the book
+    expect(r.position).toBe(1);
+    expect(r.total).toBe(3);
+    expect(r.reason).toBe("ValueError: Unhandled eSpeak phone 'ç'");
+    expect(r.more).toBe(2);
+  });
+
+  it("counts the other failures: two failing of three name the first with more 1", () => {
+    const r = guard(`
+def partly(value):
+    if "C" in value or "Z" in value:
+        raise ValueError("Unhandled eSpeak phone 'ç'")
+    return ["p"], value
+try:
+    speakable(data["text"], partly)
+    print(json.dumps({}))
+except RuntimeError as exc:
+    print(json.dumps({"message": str(exc), "position": exc.position, "more": exc.more}))
+`, { text: "Høns. Çalu. Zèbre." });
+    expect(r.message).toBe(
+      "the Serbian voice cannot speak sentence 2 of 3: “Çalu.” (ValueError: Unhandled eSpeak phone 'ç'); 1 more sentence in this chunk fails too",
+    );
+    expect(r.position).toBe(2);
+    expect(r.more).toBe(1);
   });
 
   it("names the whole chunk when no single sentence reproduces the failure", () => {
@@ -358,35 +517,185 @@ except RuntimeError as exc:
   });
 });
 
-describe("text_guard.describe_rewrite", () => {
-  it("names what went and what took its place", () => {
-    expect(guard(`print(json.dumps({"out": describe_rewrite(data["b"], data["a"])}))`, {
-      b: "a🚗bё",
-      a: "abјо",
-    }).out).toBe("ё→јо, 🚗 dropped");
+describe("text_guard.split_sentences", () => {
+  it("cuts after the terminator; the space after it belongs to the next sentence", () => {
+    const split = (text: string) =>
+      guard(`print(json.dumps({"out": split_sentences(data["text"])}))`, { text }).out;
+    expect(split("Прва. Друга! Трећа? Четврта")).toEqual(["Прва.", " Друга!", " Трећа?", " Четврта"]);
+    expect(split("Prva rečenica. Druga rečenica!")).toEqual(["Prva rečenica.", " Druga rečenica!"]);
   });
 
-  it("names the degree and minus rewrites instead of counting the characters dropped", () => {
-    expect(guard(`print(json.dumps({"out": describe_rewrite(data["b"], data["a"])}))`, {
-      b: "било је −5 °C.",
-      a: "било је -5 stepeni Celzijusa.",
-    }).out).toBe("°C/°F spelled out, − → -");
+  it("runs a full stop on after a number or an abbreviation, and never splits 3.14", () => {
+    const split = (text: string) =>
+      guard(`print(json.dumps({"out": split_sentences(data["text"])}))`, { text }).out;
+    expect(split("1876. године. Затим")).toEqual(["1876. године.", " Затим"]);
+    expect(split("нпр. ово. Оно.")).toEqual(["нпр. ово.", " Оно."]);
+    expect(split("3.14")).toEqual(["3.14"]);
+    expect(split("стр. 10–12")).toEqual(["стр. 10–12"]);
+    // A sentence may open with a digit, as an abbreviation may be followed by one; without a list of
+    // abbreviations the two cannot be told apart, so the cut is not made and the count stays low
+    expect(split("Он дође. 3 дана касније.")).toEqual(["Он дође. 3 дана касније."]);
+  });
+
+  it("keeps closing quotes and brackets with the terminator", () => {
+    const split = (text: string) =>
+      guard(`print(json.dumps({"out": split_sentences(data["text"])}))`, { text }).out;
+    expect(split("„Не знам.“ Он")).toEqual(["„Не знам.“", " Он"]);
+    expect(split("Не знам… Он")).toEqual(["Не знам…", " Он"]);
+    // A terminator glued to what follows separates nothing
+    expect(split("Не знам…Он иде.")).toEqual(["Не знам…Он иде."]);
+  });
+
+  it("gives [text] without a terminator or on punctuation only, and [] on whitespace only", () => {
+    const split = (text: string) =>
+      guard(`print(json.dumps({"out": split_sentences(data["text"])}))`, { text }).out;
+    expect(split("Здраво свете")).toEqual(["Здраво свете"]);
+    expect(split("   ")).toEqual([]);
+    expect(split("—")).toEqual(["—"]);
+    expect(split("...")).toEqual(["..."]);
   });
 });
 ```
 
-- [ ] **Step 2: Run it and watch it fail**
+`packages/server/src/lib/sr-text-guard-g2p.test.ts`:
 
-```bash
-cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/sr-text-guard.test.ts
+```ts
+import { spawnSync } from "node:child_process";
+import { describe, expect, it } from "vitest";
+
+import { env } from "../env.ts";
+import { scriptPath } from "./paths.ts";
+
+const python = `${env.CONDA_ENV_PATH}/python`;
+
+// The vendored G2P needs espeakng-loader and num2words — the main environment's interpreter, the
+// way sr-g2p.test.ts runs it. CI's test job points CONDA_ENV_PATH at a stub venv that has neither,
+// so the cases skip there instead of failing at collection. No model weights are needed:
+// SerbianG2P alone.
+const g2pReady = spawnSync(python, ["-c", "import espeakng_loader, num2words"], { encoding: "utf-8" }).status === 0;
+if (!g2pReady) {
+  console.log("skipping the Serbian text-guard cases against the real phonemiser: the main Python environment (espeakng-loader, num2words) is not built");
+}
+
+// One SerbianG2P for the whole file: the guard's read is exactly what the narrator's wraps —
+// phonemes and the text the voice will speak, both from the vendored phonemiser.
+function guard(input: Record<string, unknown>): Record<string, unknown> {
+  const program = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(scriptPath(""))})
+from sr_styletts2.prepare_serbian_tts_g2p import SerbianG2P
+from sr_styletts2.text_guard import speakable
+g2p = SerbianG2P()
+calls = []
+def read(value):
+    calls.append(value)
+    return g2p.phonemize_transcript(value, {}), g2p.spoken_text(value)
+
+def refuses(value):
+    try:
+        read(value)
+        return False
+    except Exception:
+        return True
+
+data = json.load(sys.stdin)
+out = {}
+out["refuses"] = {text: refuses(text) for text in data["refusing"]}
+out["pieces"] = {}
+out["spoken"] = {}
+out["notice"] = {}
+for text in data["refusing"] + data["spokenCases"]:
+    pieces, said, notice = speakable(text, read)
+    out["pieces"][text] = bool(pieces)
+    out["spoken"][text] = said
+    out["notice"][text] = notice
+before = len(calls)
+out["star"] = list(speakable("* * *", read)) + [len(calls) == before]
+out["cyrl"] = g2p.phonemize_transcript("Књига је на столу.", {})
+out["latn"] = g2p.phonemize_transcript("Knjiga je na stolu.", {})
+print(json.dumps(out))
+`;
+  const run = spawnSync(python, ["-c", program], { input: JSON.stringify(input), encoding: "utf-8" });
+  if (run.status !== 0) throw new Error(run.stderr);
+  return JSON.parse(run.stdout) as Record<string, unknown>;
+}
+
+describe.skipIf(!g2pReady)("text_guard against the real phonemiser", () => {
+  // The describe body runs at collection even when the suite is skipped, so the python call is
+  // guarded too — an empty record stands in where the environment is absent and no it() runs.
+  const refusing = ["−5 °C.", "½ kg брашна", "¼ шоље", "⅓ литра", "±5 метара", "≈ 5", "a ≠ b", "ß", "5−3"];
+  const spokenCases = ["25°C", "2×3", "10÷2", "1½ kg", "№5", "глава Ⅷ", "ﬁlm је добар.", "😀 ауто", "Краљиць"];
+  const r = g2pReady
+    ? guard({ refusing, spokenCases })
+    : ({} as Record<string, unknown>);
+
+  it("is refused by the phonemiser as written, and speaks after the guard", () => {
+    for (const text of refusing) {
+      expect(r.refuses?.[text as keyof typeof r.refuses], text).toBe(true);
+      expect(r.pieces?.[text as keyof typeof r.pieces], text).toBe(true);
+    }
+  });
+
+  it("names what the guard changed, for each refused string", () => {
+    expect(r.notice).toEqual({
+      "−5 °C.": "°C/°F spelled out, − → -",
+      "½ kg брашна": "½→pola",
+      "¼ шоље": "¼→jedna četvrtina",
+      "⅓ литра": "⅓→jedna trećina",
+      "±5 метара": "±→plus minus",
+      "≈ 5": "≈→približno",
+      "a ≠ b": "≠→nije jednako",
+      "ß": "ß→ss",
+      "5−3": "− → minus",
+      "25°C": "°C/°F spelled out",
+      "2×3": "×→puta",
+      "10÷2": "÷→podeljeno",
+      "1½ kg": "½→i po",
+      "№5": "№→broj",
+      "глава Ⅷ": "Ⅷ→VIII",
+      "ﬁlm је добар.": "ﬁ→fi",
+      "😀 ауто": "😀 dropped",
+      "Краљиць": "ь dropped",
+    });
+  });
+
+  it("speaks the rewritten text the way a Serbian reader would", () => {
+    expect(r.spoken).toEqual({
+      "−5 °C.": "minus pet stepeni Celzijusa.",
+      "½ kg брашна": "pola kg brašna",
+      "¼ шоље": "jedna četvrtina šolje",
+      "⅓ литра": "jedna trećina litra",
+      "±5 метара": "plus minus pet metara",
+      "≈ 5": "približno pet",
+      "a ≠ b": "a nije jednako b",
+      "ß": "ss",
+      "5−3": "pet minus tri",
+      "25°C": "dvadeset pet stepeni Celzijusa",
+      "2×3": "dva puta tri",
+      "10÷2": "deset podeljeno dva",
+      "1½ kg": "jedan i po kg",
+      "№5": "broj pet",
+      "глава Ⅷ": "glava VIII",
+      "ﬁlm је добар.": "film je dobar.",
+      "😀 ауто": "auto",
+      "Краљиць": "Kraljic", // no ь, no "meki znak"
+    });
+  });
+
+  it("never reaches the phonemiser for a chunk without a letter or a digit", () => {
+    expect(r.star).toEqual([[], "", "", true]);
+  });
+
+  it("still gives both Serbian scripts identical phonemes for a clean sentence", () => {
+    expect(r.cyrl).toBe(r.latn);
+    expect(r.cyrl).not.toBe("");
+  });
+});
 ```
 
-Expected: every case fails with `ModuleNotFoundError: No module named 'sr_styletts2'` (the harness
-throws on non-zero exit).
+- [ ] **Step 2: The package and the module**
 
-- [ ] **Step 3: Create the package and the guard**
-
-Create `scripts/sr_styletts2/__init__.py` with exactly:
+`scripts/sr_styletts2/__init__.py`:
 
 ```python
 """The Serbian StyleTTS2 narrators: the model's release code vendored at a pinned revision, plus
@@ -394,19 +703,21 @@ Libratory's protective layer (text_guard) and duration-to-position module (timin
 that runs it is scripts/synthesize_sr_tts.py; see README.md for what was vendored and what changed."""
 ```
 
-Create `scripts/sr_styletts2/text_guard.py` with exactly:
+`scripts/sr_styletts2/text_guard.py`:
 
 ```python
 """The protective layer in front of the phonemiser — and the honest failure when it is not enough.
 
-A chunk is phonemised as written first. Only when the phonemiser raises is the text rewritten:
-Cyrillic letters outside the Serbian alphabet map by sound, Latin ones take their nearest Serbian
-spelling or lose their diacritic, °C/°F are spelled out, a typographic minus becomes "-", and
-characters no alphabet claims — emoji, pictographs, private-use and unassigned code points, format
-characters — are dropped. Digits, punctuation, whitespace, currency signs and + stay, because the
-model's number normaliser reads them. If the rewrite still fails, the chunk is split into
-sentences to name the guilty one, and Unspeakable fails the chapter with that sentence in its
-message. Nothing is skipped silently.
+eSpeak's Serbian voice both reads what it should refuse (an emoji is named aloud, a ligature is
+spelled as its Unicode name, `²` becomes "two") and refuses what a reader could say (`½`, `±`,
+`ß` — `ValueError: Unhandled eSpeak phone …`). So the rewrite runs on **every** chunk, not only
+when a call raises: °C/°F are spelled out, fractions, superscripts and the signs a Serbian reader
+names aloud become their words, a typographic minus becomes the word or the hyphen, numbers
+dressed as symbols take their plain form, letters outside the two Serbian alphabets map by sound
+or spelling (or lose their marks), and what is neither a letter the tables claim nor something
+the voice already reads — emoji, pictographs, marks, format characters — is dropped. What changed
+is reported as a notice; when a sentence still cannot be spoken, Unspeakable fails the chapter
+naming it. Nothing is skipped silently.
 
 Standard library only, so it is testable with any python3. `read` is the narrator's callable:
 value -> (phoneme pieces, the text the voice will speak).
@@ -416,11 +727,13 @@ import re
 import unicodedata
 
 SERBIAN_CYRILLIC = set("абвгдђежзијклљмнњопрстћуфхцчџш")
-SERBIAN_LATIN = set("abcčćdđefghijklmnjoprstuvzž")
-# Cyrillic letters outside the Serbian alphabet, by the sound a Serbian reader gives them. An
-# uppercase letter keeps its case on the first letter of its replacement.
+# š must be here: a Serbian letter that stays as written, not one the mark-strip may shorten.
+SERBIAN_LATIN = set("abcčćdđefghijklmnoprsštuvzž")
+# Cyrillic letters outside the Serbian alphabet, by the sound a Serbian reader gives them — the
+# soft sign ь joins the hard one ъ as nothing. An uppercase letter keeps its case on the first
+# letter of its replacement.
 CYRILLIC_BY_SOUND = {
-    "й": "ј", "ы": "и", "э": "е", "ё": "јо", "ю": "ју", "я": "ја", "щ": "шт", "ъ": "",
+    "й": "ј", "ы": "и", "э": "е", "ё": "јо", "ю": "ју", "я": "ја", "щ": "шт", "ъ": "", "ь": "",
     "є": "је", "і": "и", "ї": "ји", "ґ": "г", "ў": "у", "ѓ": "ђ", "ќ": "ћ", "ѣ": "е", "ѳ": "ф", "ѵ": "и",
 }
 # Latin letters a Serbian page can pick up from a name or a quotation, by their nearest Serbian
@@ -431,14 +744,33 @@ LATIN_BY_SPELLING = {
     "ħ": "h", "Ħ": "H", "ǆ": "dž", "Ǆ": "Dž", "ǅ": "Dž", "ǉ": "lj", "Ǉ": "Lj", "ǈ": "Lj",
     "ǌ": "nj", "Ǌ": "Nj", "ǋ": "Nj",
 }
-# q w x y are left as written: the audition probe read them without complaint.
-LATIN_UNMAPPED = set("qwxy")
-# °C / °F — and the single-codepoint signs — are spelled out; a lone ° falls through to the
-# symbol rule and is dropped
+# °C / °F — and the single-codepoint signs — are spelled out; a lone ° stays, eSpeak reads it
+# "stepen".
 _DEGREES = re.compile(r"°\s*([CFcf])(?![A-Za-z0-9])|℃|℉")
 _DEGREE_WORDS = {"c": "stepeni Celzijusa", "f": "stepeni Farenhajta"}
-_MINUS = str.maketrans({"\u2212": "-"})
-_SENTENCE_END = re.compile(r"[.!?…]+[\"'”’«»›“)]*(?=\s|$)")
+# Vulgar fractions eSpeak refuses, by the words a Serbian reader says. ↉ has none: dropped.
+_FRACTION_WORDS = {
+    "½": "pola", "¼": "jedna četvrtina", "¾": "tri četvrtine", "⅓": "jedna trećina",
+    "⅔": "dve trećine", "⅛": "jedna osmina", "⅜": "tri osmine", "⅝": "pet osmina",
+    "⅞": "sedam osmina", "⅕": "jedna petina", "⅖": "dve petine", "⅗": "tri petine",
+    "⅘": "četiri petine", "⅙": "jedna šestina", "⅚": "pet šestina", "⅐": "jedna sedmina",
+    "⅑": "jedna devetina", "⅒": "jedna desetina",
+}
+_DROPPED_FRACTION = "↉"
+_SUPERSCRIPT_WORDS = {"²": "na kvadrat", "³": "na kub"}
+_SUPERSCRIPT_DIGITS = set("⁰¹⁴⁵⁶⁷⁸⁹")
+_SUBSCRIPT_DIGITS = set("₀₁₂₃₄₅₆₇₈₉")
+# Signs a Serbian reader names aloud — eSpeak refuses some (±, ≈, ≠) and goes silent on №.
+_SIGN_WORDS = {
+    "№": "broj", "§": "paragraf", "©": "autorska prava", "×": "puta", "÷": "podeljeno",
+    "±": "plus minus", "≈": "približno", "≠": "nije jednako", "≤": "manje ili jednako",
+    "≥": "veće ili jednako",
+}
+_SENTENCE_TERMINATOR = re.compile(r"[.!?…]+[\"'”’«»›“)]*")
+_WHITESPACE_RUN = re.compile(r"\s+")
+# The bullet is punctuation by category (Po), but the contract drops it: it is page furniture no
+# reader says, like the symbols around it in the drop rule.
+_DROPPED_PUNCTUATION = set("•")
 
 
 class Unspeakable(RuntimeError):
@@ -458,16 +790,47 @@ class Unspeakable(RuntimeError):
         super().__init__(message)
 
 
-def _degrees(match):
-    letter = match.group(1)
-    if letter is None:
-        word = _DEGREE_WORDS["c"] if match.group(0) == "℃" else _DEGREE_WORDS["f"]
-        return f" {word}"
-    return _DEGREE_WORDS[letter.lower()]
+def _needs_space(ch):
+    """A neighbour the words must not glue to: anything but whitespace and punctuation."""
+    return ch is not None and not ch.isspace() and not unicodedata.category(ch).startswith("P")
 
 
-def _mapping_of(ch):
-    """What protect turns this character into: the replacement, "" for a drop, None for a keep."""
+def _spaced(words, text, start, end):
+    """The words standing one space from an original neighbour that is not space or punctuation."""
+    prefix = " " if start > 0 and _needs_space(text[start - 1]) else ""
+    suffix = " " if end < len(text) and _needs_space(text[end]) else ""
+    return f"{prefix}{words}{suffix}"
+
+
+def _neighbour(text, index, step):
+    """The nearest non-space original character before (step -1) or after (step 1) index."""
+    index += step
+    while 0 <= index < len(text):
+        ch = text[index]
+        if not ch.isspace():
+            return ch
+        index += step
+    return None
+
+
+def _plain_number(ch):
+    """The plain form of a number dressed as a symbol: circled ①→1, parenthesised ⑴→(1),
+    full-stop ⒈→1., and the Roman-numeral characters as their capital letters (Ⅷ→VIII). None
+    for every other symbol — ½ is a fraction the fraction table claims first, Ⓐ is dropped."""
+    category = unicodedata.category(ch)
+    if category == "Nl":
+        return unicodedata.normalize("NFKC", ch).upper()
+    if category == "No":
+        plain = unicodedata.normalize("NFKC", ch)
+        if plain and all(c in "0123456789()." for c in plain):
+            return plain
+    return None
+
+
+def _resolve_letter(ch):
+    """A letter's replacement: the tables; else its compatibility form without its marks, every
+    resulting letter resolved again until it stops changing; None keeps the letter as written and
+    leaves it to the phonemiser (Ω, 中文)."""
     if ch in CYRILLIC_BY_SOUND:
         return CYRILLIC_BY_SOUND[ch]
     if ch in LATIN_BY_SPELLING:
@@ -478,54 +841,182 @@ def _mapping_of(ch):
         return mapped.capitalize() if ch.isupper() else mapped
     if lower in LATIN_BY_SPELLING:
         return LATIN_BY_SPELLING[lower]
-    if lower in ("℃", "℉"):
-        # Only these two: a lone ° is not spelled out, it falls through and is dropped — ℃/℉ are
-        # always consumed by the _DEGREES regex, so this branch answers describe_rewrite only.
-        return "spelled out"
-    if lower in SERBIAN_CYRILLIC or lower in SERBIAN_LATIN or lower == "ѕ" or lower in LATIN_UNMAPPED:
+    stripped = "".join(
+        c for c in unicodedata.normalize("NFD", unicodedata.normalize("NFKC", ch))
+        if unicodedata.category(c) != "Mn"
+    )
+    if stripped == ch:
         return None
+    parts = []
+    for c in stripped:
+        if unicodedata.category(c)[0] == "L":
+            mapped = _resolve_letter(c)
+            parts.append(c if mapped is None else mapped)
+        else:
+            parts.append(c)
+    return "".join(parts)
+
+
+def _does_not_print(ch):
+    """True for the characters a notice cannot show: controls, format, private use, unassigned,
+    surrogates — and the marks, which print only on a base they have not got in a notice."""
     category = unicodedata.category(ch)
-    if category[0] == "L":
-        # A letter no table claims (ö, ç, ū): its diacritic goes, the base letter stays — and if
-        # even the base is outside every table, the letter is kept as written and the phonemiser,
-        # not the guard, decides whether it can be read.
-        stripped = "".join(c for c in unicodedata.normalize("NFD", ch) if unicodedata.category(c) != "Mn")
-        return stripped if stripped != ch else None
-    # The whole category, not its first letter: "Sc" and "Nd" are two characters long, and a
-    # truncated comparison would drop every digit and currency sign.
-    if category[0] in ("P", "Z") or category in ("Sc", "Nd") or ch == "+":
-        # Decimal digits only: a circled number (①, category No) is page furniture, not a digit
-        # the normaliser reads.
-        return None
-    return ""
+    return category[0] == "C" or category in ("Mn", "Mc", "Me")
+
+
+def _notice_item(ch, replacement):
+    """`X→Y`, or `X dropped` — with a character that does not print named instead of printed."""
+    if replacement:
+        return f"{ch}→{replacement}"
+    if _does_not_print(ch):
+        name = unicodedata.name(ch, f"U+{ord(ch):04X}")
+        return f"{name} dropped"
+    return f"{ch} dropped"
+
+
+def _guarded(text):
+    """(the protected text, what the notice reports) — the contract's rules, in this order."""
+    text = unicodedata.normalize("NFC", text)
+    out = []
+    changes = {}  # character -> notice item; the first occurrence of a character wins
+    spelled = False  # a °C/°F sign was spelled out — reported first, by name
+    minus = None  # "-" or "minus" — reported last, by name
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        degree = _DEGREES.match(text, i) if ch in "°℃℉" else None
+        if degree:
+            letter = degree.group(1) or ("f" if degree.group(0) == "℉" else "c")
+            words = _DEGREE_WORDS[letter.lower()]
+            out.append(_spaced(words, text, degree.start(), degree.end()))
+            spelled = True
+            i = degree.end()
+            continue
+        if ch == "−":
+            before = _neighbour(text, i, -1)
+            after = _neighbour(text, i, 1)
+            if before is not None and before.isdecimal() and after is not None and after.isdecimal():
+                out.append(_spaced("minus", text, i, i + 1))
+                minus = "minus"
+            else:
+                out.append("-")
+                minus = "-"
+            i += 1
+            continue
+        if ch in _FRACTION_WORDS or ch == _DROPPED_FRACTION:
+            if ch == _DROPPED_FRACTION:
+                changes.setdefault(ch, _notice_item(ch, ""))
+            else:
+                whole = _neighbour(text, i, -1)
+                words = _FRACTION_WORDS[ch]
+                if whole is not None and whole.isdecimal():
+                    # Half a unit after a whole number is "po", not "pola"; "i" connects them.
+                    words = "i po" if ch == "½" else f"i {words}"
+                out.append(_spaced(words, text, i, i + 1))
+                changes.setdefault(ch, _notice_item(ch, words))
+            i += 1
+            continue
+        if ch in _SUPERSCRIPT_WORDS:
+            out.append(_spaced(_SUPERSCRIPT_WORDS[ch], text, i, i + 1))
+            changes.setdefault(ch, _notice_item(ch, _SUPERSCRIPT_WORDS[ch]))
+            i += 1
+            continue
+        if ch in _SUBSCRIPT_DIGITS:
+            plain = unicodedata.normalize("NFKC", ch)
+            out.append(plain)
+            changes.setdefault(ch, _notice_item(ch, plain))
+            i += 1
+            continue
+        if ch in _SUPERSCRIPT_DIGITS:
+            before = text[i - 1] if i > 0 else None
+            if before is not None and unicodedata.category(before)[0] == "L":
+                plain = unicodedata.normalize("NFKC", ch)
+                out.append(plain)
+                changes.setdefault(ch, _notice_item(ch, plain))
+            else:
+                # Glued to a number it would change the number: dropped.
+                changes.setdefault(ch, _notice_item(ch, ""))
+            i += 1
+            continue
+        plain = _plain_number(ch)
+        if plain is not None:
+            out.append(plain)
+            changes.setdefault(ch, _notice_item(ch, plain))
+            i += 1
+            continue
+        if ch in _SIGN_WORDS:
+            out.append(_spaced(_SIGN_WORDS[ch], text, i, i + 1))
+            changes.setdefault(ch, _notice_item(ch, _SIGN_WORDS[ch]))
+            i += 1
+            continue
+        if ch.lower() in SERBIAN_CYRILLIC or ch.lower() in SERBIAN_LATIN:
+            out.append(ch)  # Serbian letters of both scripts stay (ѕ reaches _resolve_letter and
+            i += 1          # stays there too — the phonemiser voices it as its own dz phone)
+            continue
+        if unicodedata.category(ch)[0] == "L":
+            mapped = _resolve_letter(ch)
+            if mapped is None:
+                out.append(ch)  # a letter no table claims after the strip: the phonemiser decides
+            else:
+                out.append(mapped)
+                changes.setdefault(ch, _notice_item(ch, mapped))
+            i += 1
+            continue
+        category = unicodedata.category(ch)
+        if ch in _DROPPED_PUNCTUATION:
+            changes.setdefault(ch, _notice_item(ch, ""))
+            i += 1
+            continue
+        if category[0] in ("P", "Z") or category in ("Sc", "Nd") or ch in ("+", "=", "°") or ch.isspace():
+            out.append(ch)  # the model's number normaliser and eSpeak's prosody read these
+            i += 1
+            continue
+        changes.setdefault(ch, _notice_item(ch, ""))  # dropped: named in the notice, gone from the text
+        i += 1
+    joined = "".join(out)
+    return _WHITESPACE_RUN.sub(" ", joined).strip(), (spelled, minus, changes)
+
+
+def _notice(spelled, minus, changes):
+    """The notice speakable reports: the degree words first, every other change once by code
+    point, the minus by name last — "" when protect changed no character."""
+    items = []
+    if spelled:
+        items.append("°C/°F spelled out")
+    items.extend(changes[ch] for ch in sorted(changes, key=ord))
+    if minus:
+        items.append(f"− → {minus}")
+    return ", ".join(items)
 
 
 def protect(text):
-    """The text rewritten into what the phonemiser can read, unchanged when it already could.
+    """The text rewritten into what the voice reads correctly — unchanged when it already could.
 
-    NFC first, then the degree signs and the typographic minus, then one pass over the characters
-    by Unicode category: Serbian letters and ѕ stay, Cyrillic letters outside the alphabet map by
-    sound, Latin ones by spelling, a letter no table claims loses its diacritic, and every mark,
-    symbol, emoji, private-use, format and unassigned code point is dropped.
+    NFC first, then the contract's rules: degrees, the typographic minus, fractions, superscripts
+    and subscripts, numbers dressed as symbols, signs that are a word, letters, the characters
+    the number normaliser reads — and everything else dropped. Whitespace runs become one space,
+    with none at either end.
     """
-    text = unicodedata.normalize("NFC", text)
-    text = _DEGREES.sub(_degrees, text)
-    text = text.translate(_MINUS)
-    out = []
-    for ch in text:
-        mapped = _mapping_of(ch)
-        out.append(ch if mapped is None else mapped)
-    return "".join(out)
-```
+    guarded, _ = _guarded(text)
+    return guarded
 
-Continue `text_guard.py` with:
 
-```python
 def split_sentences(text):
-    """The text's sentences, so a failure can name one. At least one for non-blank text."""
+    """The text's sentences, so a failure can name one; [] for text without words.
+
+    A terminator (`.!?…`, with any closing quotes or brackets after it) ends a sentence only
+    where a space follows it or the text ends, and where the first character after it is neither a
+    lower-case letter nor a digit: a full stop after an abbreviation or a number runs on, 3.14
+    never splits, and a count that comes out low names a passage the reader can still find — a
+    count that comes out high names a fragment. The space after a terminator belongs to the
+    sentence that follows it.
+    """
     sentences = []
     start = 0
-    for match in _SENTENCE_END.finditer(text):
+    for match in _SENTENCE_TERMINATOR.finditer(text):
+        rest = text[match.end():]
+        if rest and (not rest[0].isspace() or rest.lstrip()[:1].islower() or rest.lstrip()[:1].isdigit()):
+            continue
         if match.end() > start:
             sentences.append(text[start:match.end()])
             start = match.end()
@@ -537,76 +1028,53 @@ def split_sentences(text):
     return [text] if text.strip() else []
 
 
-def describe_rewrite(before, after):
-    """A one-line description of what protect changed, for the notice event and the book log."""
-    changes = []
-    spelled = _DEGREES.search(before) is not None
-    minus = "\u2212" in before
-    for ch in sorted(set(before) - set(after)):
-        if ch.isspace():
-            continue
-        if (ch == "°" and spelled) or (ch == "\u2212" and minus):
-            continue  # reported below by name, not as a dropped character
-        target = _mapping_of(ch)
-        if target is None:
-            continue
-        changes.append(f"{ch}→{target}" if target else f"{ch} dropped")
-    if spelled:
-        changes.insert(0, "°C/°F spelled out")
-    if minus:
-        changes.append("− → -")
-    return ", ".join(changes)
-
-
 def speakable(text, read):
     """(phoneme pieces, text the voice will speak, description of the rewrite) for one chunk.
 
-    The chunk is phonemised as written first; only when that raises is it rewritten by protect and
-    tried again. If the rewrite still fails, the chunk is split into sentences and the first one
-    that still fails is named — Unspeakable is what the chapter fails with.
+    The chunk is rewritten by protect on every call — eSpeak reads what it should refuse, so
+    waiting for a failure would never rewrite. A chunk with neither letter nor digit is silence:
+    read is not called and the pieces are empty. If read raises for the whole chunk, the guarded
+    text is split into sentences and each is read on its own; the first one that still fails is
+    named — Unspeakable is what the chapter fails with.
     """
-    try:
-        pieces, spoken = read(text)
-        return pieces, spoken, ""
-    except Exception:
-        pass
-    guarded = protect(text)
+    guarded, (spelled, minus, changes) = _guarded(text)
+    rewritten = _notice(spelled, minus, changes)
+    if not any(ch.isdigit() or unicodedata.category(ch)[0] == "L" for ch in guarded):
+        return [], "", rewritten
     try:
         pieces, spoken = read(guarded)
-        return pieces, spoken, describe_rewrite(text, guarded)
+        return pieces, spoken, rewritten
     except Exception as whole:
         sentences = split_sentences(guarded)
+        written = split_sentences(text)
         failures = []
         for position, sentence in enumerate(sentences, start=1):
             try:
                 read(sentence)
             except Exception as exc:
-                failures.append((position, sentence.strip(), f"{type(exc).__name__}: {exc}"))
+                failures.append((position, f"{type(exc).__name__}: {exc}"))
         if failures:
-            position, sentence, reason = failures[0]
-            raise Unspeakable(sentence, position, len(sentences), reason, more=len(failures) - 1) from whole
+            position, reason = failures[0]
+            sentence = sentences[position - 1]
+            if len(written) == len(sentences):
+                # The rewrite did not regroup the sentences: name the one as written, so the
+                # reader finds it in the book.
+                sentence = written[position - 1]
+            raise Unspeakable(sentence.strip(), position, len(sentences), reason, more=len(failures) - 1) from whole
         # The whole chunk failed but no sentence does on its own — name the chunk itself.
-        raise Unspeakable(text.strip() or guarded.strip(), 1, 1, f"{type(whole).__name__}: {whole}") from whole
+        raise Unspeakable((text if text.strip() else guarded).strip(), 1, 1, f"{type(whole).__name__}: {whole}") from whole
 ```
 
-- [ ] **Step 4: Run the test again**
+- [ ] **Step 3: Run them, then the repo's checks**
 
 ```bash
-cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/sr-text-guard.test.ts
-```
-
-Expected: all cases pass. If the Cyrillic case-mapping or the sorted order of
-`describe_rewrite` differs from an expectation, fix the expectation only if the *code* is right
-per the tables above — otherwise fix the code.
-
-- [ ] **Step 5: Repo checks**
-
-```bash
+cd packages/server && DATABASE_URL=postgres://libratory:libratory@localhost:55433/libratory pnpm exec vitest run src/lib/sr-text-guard.test.ts src/lib/sr-text-guard-g2p.test.ts
 pnpm lint
 pnpm typecheck
 ```
 
-Expected: lint `0 errors`; typecheck exits 0.
+Expected: every case passing and none skipped on a machine with the main Python environment; lint
+`0 errors`; typecheck exit 0.
 
 ---
 
@@ -1485,8 +1953,9 @@ Expected: lint `0 errors`; typecheck exit 0; the bundle test file passes.
 
 **Corrected 2026-12-25, before implementation.** Three things the reviews of Tasks 2–4 changed
 in this script's contract: a chunk with nothing to say — a scene break, a line of punctuation —
-comes back from `speakable` as an empty list of pieces and is written as silence with no words,
-not a failed chapter; a chunk whose durations do not describe its audio is announced in a `notice`
+comes back from `speakable` as an empty list of pieces and is written as a pause (`BREAK_MS`) with
+no words, not a failed chapter — never as zero samples, because the shared sync-map builder refuses
+a chunk of no length and the whole chapter would lose its read-along map; a chunk whose durations do not describe its audio is announced in a `notice`
 event on stdout (the server shows stdout events, and nothing on stderr is seen unless the job
 fails); and the weights are resolved one by one in `weight_dir` before the model is built, so a
 missing bundle fails with its own message instead of safetensors'. The code below carries all three.
@@ -1709,6 +2178,7 @@ from sr_styletts2.timings import SAMPLES_PER_FRAME, key_text, timed_pieces, to_i
 SR_REPO = "adlinga/styletts2-76m-serbian"
 SR_REVISION = "5b451e8a938f94b4c38b6158fc72be74c67a0a09"
 PAUSE_MS = 250
+BREAK_MS = 500  # a chunk with nothing to say — a scene break — is this much silence
 SEED = 0
 MISSING = "The Serbian narrators are not downloaded — open the voice picker's Serbian pane and press Download (about 305 MB, once)"
 
@@ -1795,8 +2265,9 @@ def main() -> None:
             words = []
             if not pieces:
                 # Nothing in this chunk is there to say — a scene break, a line of punctuation. It is
-                # the silence between two pauses, not a failure.
-                waveform = np.zeros(0, dtype=np.float32)
+                # a pause, not a failure: a chunk with no audio would leave the whole chapter without
+                # a sync map (buildSyncMapFromChunks refuses a chunk of no length).
+                waveform = np.zeros(int(sample_rate * BREAK_MS / 1000), dtype=np.float32)
             else:
                 signal, records = tts.render(pieces, args.voice, with_timing=True)
                 if device.type == "mps":
@@ -2447,6 +2918,12 @@ Expected: server tests all passing except the file that skips without its privat
 ---
 
 ### Task 8: Web wiring
+
+**Note from Task 5's review, 2026-12-25 — before adding the Serbian notice.** Bundle ids are bare `string`
+end to end (`packages/server/src/lib/model-bundles.ts` and `packages/web/src/components/ModelBundleNotice.tsx`),
+so a typo in `id="serbian"` would compile and leave the gate open. Make the id a union of the four bundle
+ids on both sides in this task, the way `AGENTS.md` asks of every union a schema already has.
+
 
 The picker groups by provider finer than `engine`, so the Serbian narrators get their own group
 label; the provider order puts them after the Bulgarian ones; the Serbian pane shows the bundle

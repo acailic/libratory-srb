@@ -248,3 +248,24 @@ not hold for `ѕ` (`ʣ` against `ʥ`), so the round trip is pinned on a sentence
 on its own. Byte-identity of the ten copied files was verified by the controller with `cmp`, and
 the README's release date against the hub's answer for the pinned revision (`createdAt
 2026-11-30T23:29:38Z`).
+
+**Second round, the same day.**
+
+- **Task 2, rewritten.** The rewrite runs on every chunk and answers `([], "", notice)` for a chunk
+  with nothing to say; 23 cases under the system `python3`, 5 against the real phonemiser (each of
+  the nine strings the contract says eSpeak refuses is asserted to raise as written). A third error
+  in the first version surfaced on the way: `SERBIAN_LATIN` had no `š`, so under an always-on
+  rewrite every Latin-script Serbian chunk would have lost it — and the rewrite itself lost the
+  plain `s` the same way before its review. Both alphabets are pinned letter for letter now. Two
+  readings of the sentence-splitting contract were settled on purpose: no cut is made before a
+  digit (a count that comes out low names a passage the reader can find; one that comes out high
+  names a fragment), and a terminator glued to what follows separates nothing.
+- **Task 5 — nothing failed.** The task review approved it against the installed hub (0.36.2): the
+  per-file status survives an interrupted fetch, a file never fetched, voices fetched under another
+  revision and a cached "does not exist"; the three older bundles are unchanged. Two Minors were
+  closed at once (the test pins the repository as well as the revision and the whole download call;
+  the restated voice list says why it is restated), and the bare-string bundle id went into Task 8
+  as a note.
+- **Task 6, before it was written.** The first fix for a wordless chunk — zero samples — would
+  have cost the whole chapter its sync map: `buildSyncMapFromChunks` refuses any chunk of no
+  length. A wordless chunk is a 500 ms pause now.
