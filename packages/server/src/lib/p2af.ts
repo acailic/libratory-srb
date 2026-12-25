@@ -191,10 +191,13 @@ export async function buildTextP2afLayer(
   book: Book,
   exported: { id: string; index: number; title: string; text: string }[],
   translationKeys: string[] = [],
+  // The language the export resolved to: the EPUB's package and this layer must say the same
+  // thing. Given none, the book's own — "und" where it has none.
+  language?: string | null,
 ): Promise<P2afLayer> {
   const layer: P2afLayer = {
     manifest: { format: READER_FORMAT,
-      book: { id: book.id, title: book.title, author: book.author, language: languageCode(book.language ?? "und"), medianBodyPt: null, cover: null },
+      book: { id: book.id, title: book.title, author: book.author, language: languageCode(language !== undefined ? language : book.language ?? "und"), medianBodyPt: null, cover: null },
       sources: [], pages: [], chapters: [] },
     cues: [], texts: [], sources: [], bilingual: [],
   };

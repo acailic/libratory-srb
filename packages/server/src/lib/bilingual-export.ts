@@ -10,6 +10,7 @@ import { buildVariantCues } from "./reader-doc.ts";
 import { chapterText } from "./chapter-text.ts";
 import { readSyncMap } from "./sync-map.ts";
 import { languageCode } from "./readaloud-epub.ts";
+import { documentLanguage, exportLanguage } from "./document-html.ts";
 import { outputChapters } from "./output-readiness.ts";
 
 export const bilingualExportSchema = z.object({
@@ -89,7 +90,12 @@ export async function buildBilingualExportLayer(book: Book, key: string, options
   if (!rows.length) throw new Error("Select chapters to export");
   const exported = rows.map(({ chapter }) => ({ id: chapter.id, index: chapter.index,
     title: chapter.title, text: chapterText(chapter).trim() }));
-  const layer = await buildTextP2afLayer(book, exported);
+  // One resolution for the whole export: the EPUB's package — the caller renders it from what
+  // this returns — and the layer beside it carry the same tag. A book with no language is read
+  // off its text, the way every text export reads it.
+  const writtenIn = documentLanguage(exportLanguage(null, book.language), exported.map((chapter) => ({
+    index: chapter.index, title: chapter.title, text: chapter.text, originalTitle: chapter.title, originalText: chapter.text })));
+  const layer = await buildTextP2afLayer(book, exported, [], writtenIn);
   for (const { chapter, variant } of rows) {
     if (!variant || variant.kind !== "translation" || variant.status !== "done") {
       throw new Error(`Finish the ${key} translation for ${chapter.title} before exporting`);
@@ -126,5 +132,5 @@ export async function buildBilingualExportLayer(book: Book, key: string, options
     layer.bilingual?.push({ path: resource, doc, audio });
     entry.bilingual = [{ key, language: doc.target.language, url: resource }];
   }
-  return { layer, chapters: exported };
+  return { layer, chapters: exported, language: writtenIn };
 }

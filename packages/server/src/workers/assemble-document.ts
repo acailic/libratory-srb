@@ -160,7 +160,8 @@ export async function assembleDocument(
         const { documents: chapterDocs } = renderChapterDocuments(docChapters, writtenIn);
         await buildChapterEpub(workDir, { title: book.title, language: writtenIn, documents: chapterDocs }, outputPath);
         if (!language) {
-          const layer = await buildTextP2afLayer(book, docChapters);
+          // The same tag the package was given — a reader importing the file reads the layer's
+          const layer = await buildTextP2afLayer(book, docChapters, [], writtenIn);
           await attachTextReaderLayer(outputPath, workDir, layer);
           await log(`Reader text: ${layer.manifest.chapters.length} chapters, ${layer.bilingual?.length ?? 0} bilingual attachments`);
         }
@@ -438,9 +439,11 @@ async function assembleBilingual(book: typeof books.$inferSelect, key: string, o
         },
       });
     } else {
-      const { layer, chapters: exported } = await buildBilingualExportLayer(book, key, options, chapterIds);
+      // The builder resolves the export's language once: the EPUB's package, rendered from what
+      // it returns, and the layer beside it carry the same tag
+      const { layer, chapters: exported, language } = await buildBilingualExportLayer(book, key, options, chapterIds);
       selected = exported;
-      const { language, documents: rendered } = renderChapterDocuments(exported.map((chapter) => ({ ...chapter, originalTitle: chapter.title, originalText: chapter.text })), exportLanguage(null, book.language));
+      const { documents: rendered } = renderChapterDocuments(exported.map((chapter) => ({ ...chapter, originalTitle: chapter.title, originalText: chapter.text })), language);
       await log(`Exporting ${exported.length} bilingual chapter${exported.length === 1 ? "" : "s"} · ${languages}`);
       await buildChapterEpub(workDir, { title: book.title, language, documents: rendered }, outputPath);
       await attachReaderLayer(outputPath, workDir, layer);

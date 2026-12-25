@@ -146,6 +146,24 @@ describe("bilingual jobs and publication", () => {
     expect(layer.bilingual?.[0]?.audio).toEqual([]);
   });
 
+  it("resolves a bilingual EPUB's language once, for the EPUB and for the layer beside it", async () => {
+    // A book with no language: the EPUB's package read the text and said "en", while the layer
+    // said "und" — and a reader importing the file gave the book that. The letters need more than
+    // twenty to say anything, so the pair is a longer sentence than the fixture's.
+    const longSource = "It was a bright cold day in April, and the clocks were striking thirteen.";
+    const longTarget = "Es war ein kalter heller Apriltag, und die Uhren schlugen dreizehn.";
+    await getDb().update(books).set({ language: null }).where(eq(books.id, bookId));
+    await getDb().update(chapters).set({ rawText: longSource, cleanText: longSource }).where(eq(chapters.id, chapterId));
+    await getDb().update(chapterVariants).set({ text: longTarget }).where(eq(chapterVariants.id, variantId));
+    await paired();
+    const book = row(await getDb().select().from(books).where(eq(books.id, bookId)));
+    const { layer, language } = await buildBilingualExportLayer(book, "German", { sourceAudio: false, targetAudio: true });
+    expect(language).toBe("en");
+    expect(layer.manifest.book.language).toBe("en");
+    // A text EPUB's layer takes the tag its export resolved too
+    expect((await buildTextP2afLayer(book, [{ id: chapterId, index: 0, title: "Hello", text: source }], [], "sr")).manifest.book.language).toBe("sr");
+  });
+
   it.each([[false, false], [true, false], [false, true], [true, true]])("exports chosen bilingual recordings: original %s, translation %s", async (sourceAudio, targetAudio) => {
     const audio = path.join(dir, "source.m4a"), translated = path.join(dir, "target.m4a");
     await writeFile(audio, "source audio"); await writeFile(translated, "target audio");

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { languageCode } from "./language-code.ts";
 
 describe("languageCode", () => {
-  it("passes an ISO code through, region subtag and all, which is what the book row holds now", () => {
+  it("passes an ISO code through, script and region subtags and all, which is what the book row holds now", () => {
     expect(languageCode("en")).toBe("en");
     expect(languageCode("bg")).toBe("bg");
     expect(languageCode("sr-Latn")).toBe("sr-latn");

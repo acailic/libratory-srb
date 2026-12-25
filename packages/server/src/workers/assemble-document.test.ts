@@ -25,6 +25,39 @@ vi.mock("../db.ts", async () => {
   return { get db() { return getDb(); } };
 });
 
+// The text EPUB is rendered by the Vivliostyle CLI, which needs a browser. A minimal valid EPUB in
+// its place is all the worker's next step needs: what it attaches to that file is what is asked.
+// Like every case here, this needs the test database; building and reading the file needs `zip`
+// and `unzip`.
+vi.mock("../lib/vivliostyle.ts", () => ({
+  buildDocument: vi.fn(async () => {}),
+  buildChapterEpub: vi.fn(async (
+    workspaceDir: string,
+    book: { title: string; language: string; documents: { filename: string; html: string }[] },
+    outputPath: string,
+  ) => {
+    const [{ execFile }, { promisify }, { mkdir, writeFile }, path] = await Promise.all([
+      import("node:child_process"), import("node:util"), import("node:fs/promises"), import("node:path"),
+    ]);
+    const run = promisify(execFile);
+    await mkdir(path.join(workspaceDir, "OEBPS"), { recursive: true });
+    await mkdir(path.join(workspaceDir, "META-INF"), { recursive: true });
+    await writeFile(path.join(workspaceDir, "mimetype"), "application/epub+zip", "utf-8");
+    await writeFile(path.join(workspaceDir, "META-INF/container.xml"),
+      '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+      + '<rootfiles><rootfile full-path="OEBPS/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>', "utf-8");
+    await writeFile(path.join(workspaceDir, "OEBPS/package.opf"),
+      '<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
+      + '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:uuid:test</dc:identifier>'
+      + `<dc:title>${book.title}</dc:title><dc:language>${book.language}</dc:language></metadata>`
+      + `<manifest><item id="c1" href="${book.documents[0]?.filename ?? "c1.xhtml"}" media-type="application/xhtml+xml"/></manifest>`
+      + '<spine><itemref idref="c1"/></spine></package>', "utf-8");
+    for (const doc of book.documents) await writeFile(path.join(workspaceDir, doc.filename), doc.html, "utf-8");
+    await run("zip", ["-q", "-X", "-0", outputPath, "mimetype"], { cwd: workspaceDir });
+    await run("zip", ["-q", "-X", "-r", outputPath, "META-INF", "OEBPS", ...book.documents.map((doc) => doc.filename)], { cwd: workspaceDir });
+  }),
+}));
+
 import { assembleDocument } from "./assemble-document.ts";
 
 const execFileAsync = promisify(execFile);
@@ -97,6 +130,21 @@ describe("assembleDocument language tags", () => {
     });
 
     await assembleDocument({ bookId, format: "epub-sync", language: "eli5" }, { addJob: (async () => {}) as never });
+
+    const tags = await exportedTags(bookId);
+    expect(tags.language).toBe("sr");
+    expect(tags.layerLanguage).toBe("sr");
+  }, 60_000);
+
+  it("gives a text EPUB's reader layer the language its package was given", async () => {
+    // The package said what the letters guessed; the layer beside it said "und", and a reader
+    // importing the file gave the book that
+    const db = getDb();
+    const bookId = crypto.randomUUID();
+    await db.insert(books).values({ id: bookId, title: "Без имена" });
+    await insertNarratableChapter(bookId, 0, SERBIAN_CYRILLIC);
+
+    await assembleDocument({ bookId, format: "epub" }, { addJob: (async () => {}) as never });
 
     const tags = await exportedTags(bookId);
     expect(tags.language).toBe("sr");
