@@ -128,7 +128,10 @@ describe("timings.page_words", () => {
     ]);
   });
 
-  it("gives both halves of a word joined again the one word's time", () => {
+  it("gives both halves of a word the rewrite joined the one word's time", () => {
+    // The rewrite's join is no longer a line-end curiosity: the chunker collapses the line end to
+    // one space, so "ку\u00ad ћа" — the form the server delivers — is one rewritten word made
+    // from the page's two tokens, and each takes the whole of it
     expect(r.joined).toEqual([
       { text: "ку\u00ad", after: " ", startMs: 0, endMs: 900 },
       { text: "ћа", after: "", startMs: 0, endMs: 900 },

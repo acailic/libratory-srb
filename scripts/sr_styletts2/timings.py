@@ -65,7 +65,8 @@ def page_words(tokens, rewritten, words):
         if span is None:
             start = end = previous_end
         elif index > 0 and spans.get(index - 1) == span:
-            # The second half of a word the rewrite joined: it takes the whole word's time, not
+            # The second of two written tokens one rewritten word was made from — the halves of a
+            # split word, or the two tokens of a degree sign: it takes the whole word's time, not
             # what is left after the first half took it
             start, end = span
         else:

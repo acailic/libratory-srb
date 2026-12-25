@@ -112,7 +112,7 @@ describe.skipIf(!g2pReady)("text_guard against the real phonemiser", () => {
   // guarded too — an empty record stands in where the environment is absent and no it() runs.
   const refusing = ["−5 °C.", "½ kg брашна", "¼ шоље", "⅓ литра", "±5 метара", "≈ 5", "a ≠ b", "ß", "5−3"];
   const spokenCases = ["25°C", "2×3", "10÷2", "1½ kg", "№5", "глава Ⅷ", "ﬁlm је добар.", "😀 ауто", "Краљиць"];
-  const hazards = ["donʼt", "10⁻³", "٣ године", "Ǳив", "Na⁺", "ку\u00ad\nћа"];
+  const hazards = ["donʼt", "10⁻³", "٣ године", "Ǳив", "Na⁺", "ку\u00ad\nћа", "ку\u00ad ћа"];
   const r: GuardRun = g2pReady
     ? guard({ refusing, spokenCases, hazards })
     : {
@@ -214,11 +214,15 @@ describe.skipIf(!g2pReady)("text_guard against the real phonemiser", () => {
     expect(h["Na⁺"]?.refused, "eSpeak reads the sign as written").toBe(false);
     expect(h["Na⁺"]?.spokenAsWritten, "the sign is read as written").toBe("Na⁺");
     expect(h["Na⁺"]?.spoken, "a sign word after the guard").toBe("Na plus");
-    // Two words as written: the soft hyphen is a word of its own, not the join the guard makes
-    expect(h["ку\u00ad\nћа"]?.spokenAsWritten, "two words as written").toBe("ku\u00ad ća");
-    expect(h["ку\u00ad\nћа"]?.phonesAsWritten, "two words as written, in phones").toBe(r.reference?.["ku ća"]);
+    // The split word in both forms the page and the server produce: as written the soft hyphen is
+    // a word of its own with the phones of "ku ća", and the guard joins either into the one word
+    for (const form of ["ку\u00ad\nћа", "ку\u00ad ћа"]) {
+      const split = h[form];
+      expect(split?.spokenAsWritten, `${form}: two words as written`).toBe("ku\u00ad ća");
+      expect(split?.phonesAsWritten, `${form}: two words as written, in phones`).toBe(r.reference?.["ku ća"]);
+      expect(split?.phonesAsWritten, `${form}: and not the one word`).not.toBe(r.reference?.["kuća"]);
+      expect(split?.spoken, `${form}: a split word after the guard`).toBe("kuća");
+    }
     expect(r.reference?.["ku ća"], "ku ća, in phones").toBe("kˈu ʨˈa");
-    expect(h["ку\u00ad\nћа"]?.phonesAsWritten, "and not the one word").not.toBe(r.reference?.["kuća"]);
-    expect(h["ку\u00ad\nћа"]?.spoken, "a word split at a line end after the guard").toBe("kuća");
   });
 });

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { env } from "../env.ts";
 import { scriptPath } from "./paths.ts";
 import { buildSyncMapFromChunks } from "./sync-map.ts";
+import { serbianVoices } from "./voice-catalog.ts";
 
 const python = `${env.CONDA_ENV_PATH}/python`;
 
@@ -103,6 +104,42 @@ describe.skipIf(!g2pReady)("the vendored Serbian G2P", () => {
 
   it("reaches espeak through the package's own short link", () => {
     expect(r.link).toBe(`/tmp/libratory-espeak-sr-${process.getuid?.()}`); // getuid is optional in @types/node (Windows); always defined here
+  });
+});
+
+describe.skipIf(!g2pReady)("the Serbian voice names are one list", () => {
+  // The narrator's VOICES, models.py's SR_VOICES and the voice catalogue must move together:
+  // importing serbian_tts imports torch, so this runs in the main environment like the G2P cases.
+  const r = g2pReady
+    ? (() => {
+        const run = spawnSync(python, ["-c", `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(scriptPath(""))})
+from models import SR_VOICES
+from sr_styletts2.serbian_tts import VOICES
+print(json.dumps({"serbian_tts": list(VOICES), "models": list(SR_VOICES)}))
+`], { encoding: "utf-8" });
+        if (run.status !== 0) throw new Error(run.stderr);
+        return JSON.parse(run.stdout) as { serbian_tts: string[]; models: string[] };
+      })()
+    : { serbian_tts: [], models: [] };
+
+  it("names the same voices in the narrator, the bundle and the catalogue", () => {
+    const catalogue = serbianVoices.map((v) => v.id.replace("sr-styletts2:", ""));
+    expect(r.models).toEqual(r.serbian_tts); // the bundle's files and the narrator's voices are one list
+    expect(r.models).toEqual(catalogue); // and both name what the voice picker offers
+    expect(r.serbian_tts).toEqual(catalogue);
+  });
+});
+
+describe("the Serbian narrator's revision", () => {
+  it("is models.py's — the narrator imports it and defines neither constant of its own", () => {
+    // A definition of the narrator's own would let the two drift: the bundle status would say
+    // "installed" over a narrator that fails offline. Read from the source, so it needs no
+    // Python environment and runs wherever the suite does.
+    const narrator = readFileSync(scriptPath("synthesize_sr_tts.py"), "utf-8");
+    expect(narrator).toMatch(/^from models import .*\bSR_REPO\b.*\bSR_REVISION\b/m);
+    expect(narrator).not.toMatch(/^\s*SR_(REPO|REVISION)\s*=/m);
   });
 });
 
@@ -201,6 +238,26 @@ describe.skipIf(!weightsPresent)("the Serbian narrator end to end", () => {
       // four words and is the longest in its sentence; "1½" is three and outlasts the "kg" after it
       expect(span(first, "25°C")).toBeGreaterThan(span(first, "подне.") * 2);
       expect(span(first, "1½")).toBeGreaterThan(span(first, "kg"));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 180_000);
+
+  it("names the chunk in a failing run's stderr", async () => {
+    // 中文 is left as written by the guard — the phonemiser decides, and refuses it (measured) —
+    // so the chapter fails with Unspeakable, and the job's error must say which chunk it was
+    const dir = await mkdtemp(path.join(os.tmpdir(), "sr-narrator-fail-"));
+    try {
+      const input = path.join(dir, "input.txt");
+      const output = path.join(dir, "ch000.wav");
+      await writeFile(input, "中文.", "utf-8");
+      const run = spawnSync(
+        python,
+        [scriptPath("synthesize_sr_tts.py"), "--input", input, "--output", output, "--voice", "dragana"],
+        { encoding: "utf-8", env: narratorEnv },
+      );
+      expect(run.status, run.stdout).not.toBe(0);
+      expect(run.stderr, run.stdout).toContain("Error: Chunk 1: the Serbian voice cannot speak sentence 1 of 1");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
