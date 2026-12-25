@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import { getVoiceLabel, staticVoices, voiceMissingEngine, type Voice } from "./voices.ts";
+import { BOOK_LANGUAGE_OPTIONS } from "./languages.ts";
+import {
+  getVoiceLabel,
+  languageCodeFromName,
+  languageLabel,
+  providerOfVoice,
+  PROVIDER_ORDER,
+  staticVoices,
+  voiceMissingEngine,
+  type Voice,
+} from "./voices.ts";
 
 describe("voiceMissingEngine", () => {
   const bgtts = staticVoices.find((v) => v.id === "bg-bgtts:female") as Voice;
@@ -32,5 +42,44 @@ describe("getVoiceLabel", () => {
     expect(getVoiceLabel("bg-bgtts:male2")).toBe("BgTTS-38M male 2 (M)");
     expect(getVoiceLabel("bg-mlx:narrator")).toBe("BG-TTS V5 (retired)");
     expect(getVoiceLabel("kugel:default")).toBe("KugelAudio (retired)");
+  });
+});
+
+describe("language codes", () => {
+  it("names Serbian and Croatian, so a book can be set to either", () => {
+    expect(languageCodeFromName("Serbian")).toBe("sr");
+    expect(languageCodeFromName("Croatian")).toBe("hr");
+    expect(languageLabel("sr")).toBe("Serbian");
+    expect(languageLabel("hr")).toBe("Croatian");
+  });
+
+  it("offers both in the book-language dropdown", () => {
+    expect(BOOK_LANGUAGE_OPTIONS).toEqual(
+      expect.arrayContaining([
+        { code: "sr", label: "Serbian" },
+        { code: "hr", label: "Croatian" },
+      ]),
+    );
+  });
+});
+
+describe("the Serbian narrators", () => {
+  it("are their own provider, right after the Bulgarian ones", () => {
+    expect(providerOfVoice({ id: "sr-styletts2:dragana" })).toBe("Serbian narrators");
+    expect(PROVIDER_ORDER.indexOf("Serbian narrators")).toBe(PROVIDER_ORDER.indexOf("Bulgarian narrators") + 1);
+  });
+
+  it("list the nine voices under Serbian, without gender and without speed", () => {
+    const serbian = staticVoices.filter((v) => v.id.startsWith("sr-styletts2:"));
+    expect(serbian.map((v) => v.id)).toEqual([
+      "sr-styletts2:dragana", "sr-styletts2:fisherman", "sr-styletts2:businessman", "sr-styletts2:student",
+      "sr-styletts2:vendor", "sr-styletts2:librarian", "sr-styletts2:girl", "sr-styletts2:instructor", "sr-styletts2:presenter",
+    ]);
+    for (const voice of serbian) {
+      expect(voice.language).toBe("sr");
+      expect(voice.gender).toBeNull();
+      expect(voice.supportsSpeed).toBe(false);
+    }
+    expect(getVoiceLabel("sr-styletts2:dragana")).toBe("Dragana");
   });
 });

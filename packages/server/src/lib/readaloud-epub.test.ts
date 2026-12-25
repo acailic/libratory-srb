@@ -6,7 +6,7 @@ import path from "node:path";
 
 import { attachReaderLayer } from "./epub-reader-layer.ts";
 import type { P2afLayer } from "./p2af.ts";
-import { buildReadaloudEpub, languageCode } from "./readaloud-epub.ts";
+import { buildReadaloudEpub } from "./readaloud-epub.ts";
 import { bookOutputDir } from "./paths.ts";
 import type { SyncMap } from "./sync-map.ts";
 import { readBilingualDocument, textRevision } from "./bilingual-format.ts";
@@ -18,30 +18,6 @@ async function zipEntry(epubPath: string, entry: string): Promise<string> {
   const { stdout } = await execFileAsync("unzip", ["-p", epubPath, entry]);
   return stdout;
 }
-
-describe("languageCode", () => {
-  it("passes an ISO code through, which is what the book row holds now", () => {
-    expect(languageCode("en")).toBe("en");
-    expect(languageCode("bg")).toBe("bg");
-    expect(languageCode("pt-BR")).toBe("pt-br");
-  });
-
-  it("still translates the names older rows were written with", () => {
-    expect(languageCode("Bulgarian")).toBe("bg");
-  });
-
-  it("says nothing rather than guessing at something that is not a language", () => {
-    expect(languageCode("gibberish text")).toBe("und");
-  });
-});
-
-describe("languageCode", () => {
-  it("maps known names, defaults original to en and unknown to und", () => {
-    expect(languageCode("Bulgarian")).toBe("bg");
-    expect(languageCode(null)).toBe("en");
-    expect(languageCode("Klingon")).toBe("und");
-  });
-});
 
 describe("buildReadaloudEpub", () => {
   const bookId = `test-book-${crypto.randomUUID()}`;

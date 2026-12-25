@@ -1,7 +1,7 @@
 import { db } from "../db.ts";
 import { chapters, books, documents, chapterVariants } from "../schema.ts";
 import { eq, asc, and } from "drizzle-orm";
-import { renderChapterDocuments, renderDocumentHtml, type DocumentChapter } from "../lib/document-html.ts";
+import { documentLanguage, exportLanguage, readaloudLanguage, renderChapterDocuments, renderDocumentHtml, type DocumentChapter } from "../lib/document-html.ts";
 import { buildChapterEpub, buildDocument } from "../lib/vivliostyle.ts";
 import { bookOutputDir, bookTmpDir } from "../lib/paths.ts";
 import { appendLog } from "../lib/log.ts";
@@ -75,11 +75,13 @@ export async function assembleDocument(
     }
 
     let docChapters: (DocumentChapter & { id: string })[];
+    let laneKind: "translation" | "transform" | undefined;
     let selectedCount: number;
 
     if (language) {
       const rows = await db
         .select({
+          kind: chapterVariants.kind,
           id: chapters.id,
           index: chapters.index,
           originalTitle: chapters.title,
@@ -97,6 +99,7 @@ export async function assembleDocument(
           eq(chapterVariants.key, language),
         ))
         .orderBy(asc(chapters.index));
+      laneKind = rows[0]?.kind;
       selectedCount = rows.length;
       docChapters = rows
         .filter((r) => r.translationStatus === "done" && r.translatedText.trim())
@@ -150,9 +153,12 @@ export async function assembleDocument(
     const workDir = path.join(tmpDir, `${format}${suffix}_${timestamp}`);
     await mkdir(workDir, { recursive: true });
     try {
+      // A translation is written in its own language; a rewrite, like the original, in the
+      // book's. With neither known, the text itself says.
+      const writtenIn = documentLanguage(exportLanguage(language ? { kind: laneKind, key: language } : null, book.language), docChapters);
       if (format === "epub") {
-        const { language: documentLanguage, documents: chapterDocs } = renderChapterDocuments(docChapters);
-        await buildChapterEpub(workDir, { title: book.title, language: documentLanguage, documents: chapterDocs }, outputPath);
+        const { documents: chapterDocs } = renderChapterDocuments(docChapters, writtenIn);
+        await buildChapterEpub(workDir, { title: book.title, language: writtenIn, documents: chapterDocs }, outputPath);
         if (!language) {
           const layer = await buildTextP2afLayer(book, docChapters);
           await attachTextReaderLayer(outputPath, workDir, layer);
@@ -160,7 +166,7 @@ export async function assembleDocument(
         }
       } else {
         const htmlPath = path.join(workDir, "document.html");
-        await writeFile(htmlPath, renderDocumentHtml({ bookTitle: book.title, chapters: docChapters }), "utf-8");
+        await writeFile(htmlPath, renderDocumentHtml({ bookTitle: book.title, chapters: docChapters, language: writtenIn }), "utf-8");
         await buildDocument(htmlPath, outputPath);
       }
     } finally {
@@ -189,6 +195,17 @@ export async function assembleDocument(
     await db.update(books).set({ status: "failed", error: message, updatedAt: new Date() }).where(eq(books.id, bookId));
     throw err;
   }
+}
+
+// What kind of lane a key is: a translation is written in its own language, a rewrite in the book's
+async function laneKindOf(bookId: string, key: string): Promise<"translation" | "transform" | undefined> {
+  const [row] = await db
+    .select({ kind: chapterVariants.kind })
+    .from(chapterVariants)
+    .innerJoin(chapters, eq(chapterVariants.chapterId, chapters.id))
+    .where(and(eq(chapters.bookId, bookId), eq(chapterVariants.key, key)))
+    .limit(1);
+  return row?.kind;
 }
 
 async function assembleReadaloud(
@@ -291,10 +308,12 @@ async function assembleReadaloud(
 
   await log(`Building synced EPUB (${readaloudChapters.length} chapters, read-along narration)`);
   try {
+    const lane = language ? { kind: await laneKindOf(bookId, language), key: language } : null;
+    const writtenIn = readaloudLanguage(lane, book.language);
     await buildReadaloudEpub({
       title: book.title,
       author: book.author,
-      language: language ?? book.language,
+      language: writtenIn,
       chapters: readaloudChapters,
       stagingDir,
       outputPath,
@@ -413,7 +432,7 @@ async function assembleBilingual(book: typeof books.$inferSelect, key: string, o
     } else {
       const { layer, chapters: exported } = await buildBilingualExportLayer(book, key, options, chapterIds);
       selected = exported;
-      const { language, documents: rendered } = renderChapterDocuments(exported.map((chapter) => ({ ...chapter, originalTitle: chapter.title, originalText: chapter.text })));
+      const { language, documents: rendered } = renderChapterDocuments(exported.map((chapter) => ({ ...chapter, originalTitle: chapter.title, originalText: chapter.text })), exportLanguage(null, book.language));
       await log(`Exporting ${exported.length} bilingual chapter${exported.length === 1 ? "" : "s"} · ${languages}`);
       await buildChapterEpub(workDir, { title: book.title, language, documents: rendered }, outputPath);
       await attachReaderLayer(outputPath, workDir, layer);

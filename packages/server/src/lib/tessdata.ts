@@ -88,6 +88,13 @@ export async function listOcrLanguages(dir = tessdataDir()): Promise<OcrLanguage
   }));
 }
 
+// Asked for by ISO code, a language arrives whole — one written in two scripts has two packs — and
+// the packs already on disk are left alone. Pure, so the download tool's decision is tested without
+// starting one.
+export function missingPacksForIso(languages: OcrLanguageStatus[], iso: string): string[] {
+  return languages.filter((l) => l.iso === iso && !l.installed).map((l) => l.code);
+}
+
 function describeDownloadError(err: unknown): string {
   const cause = err instanceof Error && err.cause instanceof Error ? err.cause : err;
   const code = typeof cause === "object" && cause !== null && "code" in cause ? String(cause.code) : "";

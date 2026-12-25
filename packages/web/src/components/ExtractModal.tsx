@@ -8,7 +8,7 @@ import { Modal, ModalHeader } from "./Modal.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { Button } from "./Button.tsx";
 import { DEFAULT_OCR_ENGINE, type OcrEngine } from "../lib/ocr.ts";
-import { packForBookLanguage, useOcrLanguages } from "../lib/use-ocr-languages.ts";
+import { packsForBookLanguage, useOcrLanguages } from "../lib/use-ocr-languages.ts";
 import { OcrEngineChoice } from "./OcrEngineChoice.tsx";
 import { OcrLanguagePackRow } from "./OcrLanguagePackRow.tsx";
 
@@ -79,7 +79,7 @@ export function ExtractModal({
   const [ignoreTextLayer, setIgnoreTextLayer] = useState(false);
   const suggestion = trpc.ocrTry.page.useQuery({ bookId, fileIndex: tryFileIndex, page: 5 }, { enabled: canSetOcr || ignoreTextLayer, staleTime: Infinity });
   const suggestedPack = ocrLanguages.find((l) => l.code === (suggestion.data?.candidates ?? [])[0]) ?? null;
-  const pack = packForBookLanguage(ocrLanguages, language) ?? (language ? null : suggestedPack);
+  const packs = packsForBookLanguage(ocrLanguages, language);
   const languageLabel = (iso: string) => BOOK_LANGUAGE_OPTIONS.find((o) => o.code === iso)?.label ?? iso;
   const disabledReason = (scope: ExtractScope) => {
     if (isProcessing) return "Wait for the current extraction to finish";
@@ -184,14 +184,18 @@ export function ExtractModal({
                   : "The pages are pictures. Extraction reads them first, with the engine below, into a copy kept beside the original."}
               note={usingTesseract
                 ? suggestion.isLoading ? "Looking at a page for its alphabet…"
-                  : language ? `Read as ${languageLabel(language)}, the book's language.`
+                  : language ? packs.length > 1
+                    ? `Read as ${languageLabel(language)}, the book's language, in the script on each page.`
+                    : `Read as ${languageLabel(language)}, the book's language.`
                   : suggestion.data?.script && suggestedPack ? `${suggestion.data.script} letters on page ${suggestion.data.page} — read as ${suggestedPack.name} unless the language below says otherwise.`
                   : "Read as English unless the language below says otherwise."
                 : undefined}
             />
             {ocrEngine === "llm" && <ExtractionPresetEditor value={draft} onChange={setDraft} disabled={isProcessing} />}
             {saveSettings.error && <p className="text-sm text-(--danger-text)">{saveSettings.error.message}</p>}
-            {usingTesseract && pack && <OcrLanguagePackRow code={pack.code} />}
+            {usingTesseract && packs.map((p) => (
+              <OcrLanguagePackRow key={p.code} code={p.code} />
+            ))}
           </div>
         )}
 

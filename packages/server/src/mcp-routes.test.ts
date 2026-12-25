@@ -33,12 +33,17 @@ vi.mock("./lib/paths.ts", async (importOriginal) => {
   return { ...actual, uploadsDir: path.join(os.tmpdir(), "libratory-test-mcp-uploads") };
 });
 
-vi.mock("./lib/model-bundles.ts", () => ({
-  listModelBundles: async () => [{ id: "extraction", label: "Marker/Surya", unlocks: "full extraction", approxMb: 5100, appleSiliconOnly: false, installed: true, downloading: false, progress: null, error: null }],
-  bundleInstalled: async () => true,
-  readCapabilities: async () => ({ cuda: false }),
-  startBundleDownload: () => ({ started: true }),
-}));
+vi.mock("./lib/model-bundles.ts", async (importOriginal) => {
+  // The real list of ids, not a copy that could drift from it
+  const { MODEL_BUNDLE_IDS } = await importOriginal<typeof import("./lib/model-bundles.ts")>();
+  return {
+    listModelBundles: async () => [{ id: "extraction", label: "Marker/Surya", unlocks: "full extraction", approxMb: 5100, appleSiliconOnly: false, installed: true, downloading: false, progress: null, error: null }],
+    bundleInstalled: async () => true,
+    readCapabilities: async () => ({ cuda: false }),
+    MODEL_BUNDLE_IDS,
+    startBundleDownload: vi.fn(() => ({ started: true })),
+  };
+});
 
 vi.mock("./lib/cartesia.ts", () => ({ listCartesiaVoices: async () => [{ id: "abc123", name: "Sofia", language: "bg", gender: "feminine", tagline: "warm" }] }));
 vi.mock("./lib/elevenlabs.ts", () => ({
@@ -52,6 +57,7 @@ vi.mock("./lib/tts.ts", async (importOriginal) => ({
 }));
 vi.mock("./lib/say-voices.ts", () => ({ listSayVoices: async () => [{ slug: "daria", name: "Daria", locale: "bg_BG", sample: "" }] }));
 
+import { startBundleDownload } from "./lib/model-bundles.ts";
 import { registerMcpRoutes } from "./mcp-routes.ts";
 
 const apps: Array<ReturnType<typeof Fastify>> = [];
@@ -228,6 +234,11 @@ describe("/mcp", () => {
     // An engine whose env setup never built is not offered
     expect(bgIds).toContain("bg-piper:dimitar");
     expect(bgIds).not.toContain("bg-bgtts:female");
+    const serbian = parse(await client.callTool({ name: "list_voices", arguments: { language: "sr" } }));
+    const srIds = serbian.map((v: { id: string }) => v.id);
+    expect(srIds).toContain("sr-styletts2:dragana");
+    expect(serbian.find((v: { id: string }) => v.id === "sr-styletts2:dragana"))
+      .toMatchObject({ language: "sr", wordTiming: true, supportsSpeed: false, engine: "narrators", native: true });
     expect(all.find((v: { id: string }) => v.id === "kokoro:af_heart")).toMatchObject({ native: null });
   });
 
@@ -262,6 +273,19 @@ describe("/mcp", () => {
     expect(fetched).toMatchObject({ title: "ПРЕДГОВОР", text: "Edited", textSource: "custom", selected: false });
     const nothing = await client.callTool({ name: "update_chapter", arguments: { id: chapter!.id } });
     expect(nothing.isError).toBe(true);
+  });
+
+  it("starts a download only for a bundle that exists", async () => {
+    const client = await connect(await listen());
+
+    expect(parse(await client.callTool({ name: "start_download", arguments: { kind: "bundle", id: "serbian" } }))).toEqual({ started: true });
+    expect(vi.mocked(startBundleDownload)).toHaveBeenCalledWith("serbian");
+
+    // A typo on the wire must not start a download of nothing
+    const typo = await client.callTool({ name: "start_download", arguments: { kind: "bundle", id: "serbin" } });
+    expect(typo.isError).toBe(true);
+    expect((typo.content as Array<{ text: string }>)[0]?.text).toMatch(/No model bundle "serbin"/);
+    expect(vi.mocked(startBundleDownload)).toHaveBeenCalledTimes(1);
   });
 
   it("wait_for_book returns at the timeout with the current state", async () => {

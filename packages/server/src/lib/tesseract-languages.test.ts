@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { tesseractLanguage } from "./tesseract-languages.ts";
+import { isoForPack, languageFollowsScript, packsForScript, tesseractLanguage, tesseractLanguageForScript } from "./tesseract-languages.ts";
 
 // Mirrors BOOK_LANGUAGE_OPTIONS in packages/web/src/lib/languages.ts, which the server cannot import.
 const BOOK_LANGUAGE_CODES = [
   "ar", "bg", "hr", "cs", "da", "nl", "en", "fi", "fr", "de", "el", "he", "hi", "hu", "id",
-  "it", "ja", "ko", "no", "pl", "pt", "ro", "ru", "sk", "es", "sv", "tr", "uk", "vi",
+  "it", "ja", "ko", "no", "pl", "pt", "ro", "ru", "sk", "es", "sr", "sv", "tr", "uk", "vi",
 ];
 
 describe("tesseractLanguage", () => {
@@ -24,5 +24,36 @@ describe("tesseractLanguage", () => {
 
   it("names the code it cannot map instead of quietly reading the page as English", () => {
     expect(() => tesseractLanguage("xx")).toThrow(/"xx"/);
+  });
+
+  it("reads Serbian in the script the page is written in", () => {
+    expect(languageFollowsScript("sr")).toBe(true);
+    expect(languageFollowsScript("bg")).toBe(false);
+    expect(languageFollowsScript(null)).toBe(false);
+
+    expect(tesseractLanguageForScript("sr", "Cyrillic")).toEqual({ pack: "srp", name: "Serbian" });
+    expect(tesseractLanguageForScript("sr", "Latin")).toEqual({ pack: "srp_latn", name: "Serbian, Latin" });
+    expect(tesseractLanguageForScript("sr", null)).toEqual({ pack: "srp", name: "Serbian" });
+
+    // A script that is neither of the language's two falls to the first pack; "constructor" is
+    // inherited from Object.prototype, not one of the language's own keys.
+    expect(tesseractLanguageForScript("sr", "Han")).toEqual({ pack: "srp", name: "Serbian" });
+    expect(languageFollowsScript("constructor")).toBe(false);
+    // …and so do the script's own lookup and the table that maps a script to its packs
+    expect(tesseractLanguageForScript("sr", "constructor")).toEqual({ pack: "srp", name: "Serbian" });
+    expect(packsForScript("constructor")).toEqual([]);
+
+    expect(() => tesseractLanguageForScript("bg", "Cyrillic")).toThrow(/"bg"/);
+  });
+
+  it("refuses an inherited lookup name for what it is", () => {
+    expect(() => tesseractLanguage("constructor")).toThrow(/no language pack mapped/);
+    expect(isoForPack("constructor")).toBeNull();
+    expect(() => tesseractLanguageForScript("constructor", "Latin")).toThrow(/one pack/);
+  });
+
+  it("files both Serbian packs under Serbian, so choosing either saves the book's language", () => {
+    expect(isoForPack("srp")).toBe("sr");
+    expect(isoForPack("srp_latn")).toBe("sr");
   });
 });

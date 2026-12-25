@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { renderChapterDocuments, renderDocumentHtml, titleRepeatsAsFirstLine } from "./document-html.ts";
+import { documentLanguage, exportLanguage, inferLanguage, readaloudLanguage, renderChapterDocuments, renderDocumentHtml, titleRepeatsAsFirstLine } from "./document-html.ts";
 
 describe("titleRepeatsAsFirstLine", () => {
   it("matches when the first line equals the title modulo punctuation and case", () => {
@@ -118,6 +118,60 @@ describe("renderDocumentHtml", () => {
     expect(bulgarian).toMatch(/<html lang="bg">/);
   });
 
+  it("takes the language the book is set to over what the text looks like", () => {
+    const latinSerbian = renderDocumentHtml({
+      bookTitle: "Knjiga",
+      chapters: [chapter({ text: "Ovo je dovoljno dugačak srpski odlomak napisan latinicom, sa još nekoliko reči." })],
+      language: "sr",
+    });
+    expect(latinSerbian).toMatch(/<html lang="sr">/);
+
+    const croatian = renderChapterDocuments(
+      [chapter({ text: "Ovo je dovoljno dugačak hrvatski odlomak napisan latinicom, sa još nekoliko riječi." })],
+      "hr",
+    );
+    expect(croatian.language).toBe("hr");
+
+    const [first] = croatian.documents;
+    expect(first?.html).toMatch(/<html lang="hr">/);
+  });
+
+  it("tells Serbian from Bulgarian by the letters only one of them uses", () => {
+    const serbian = renderDocumentHtml({
+      bookTitle: "Книга",
+      chapters: [chapter({
+        text: "Ово је довољно дугачак српски одломак написан ћирилицом, са још неколико речи да препознавање има довољно текста.",
+      })],
+    });
+    expect(serbian).toMatch(/<html lang="sr">/);
+
+    // A Bulgarian page may quote a Serbian name; one letter must not tip it
+    const bulgarian = renderDocumentHtml({
+      bookTitle: "Книга",
+      chapters: [chapter({
+        text: "Това е достатъчно дълъг български абзац за разпознаване на езика, в който се споменава сръбският писател Иво Андрић.",
+      })],
+    });
+    expect(bulgarian).toMatch(/<html lang="bg">/);
+  });
+
+  it("labels an export with the language it is written in, never with the lane's key", () => {
+    // Latin text in both cases, so the guess from the script would be wrong ("en")
+    const rewritten = renderDocumentHtml({
+      bookTitle: "Knjiga",
+      chapters: [chapter({ text: "Ovo je prepričano latinicom, sa još nekoliko reči da prepoznavanje ima dovoljno teksta." })],
+      language: exportLanguage({ kind: "transform", key: "eli5" }, "sr"),
+    });
+    expect(rewritten).toMatch(/<html lang="sr">/);
+    expect(rewritten).not.toMatch(/eli5/);
+
+    const translated = renderChapterDocuments(
+      [chapter({ text: "Ovo je dovoljno dugačak odlomak napisan latinicom, sa još nekoliko riječi da prepoznavanje ima dovoljno teksta." })],
+      exportLanguage({ kind: "translation", key: "German" }, "sr"),
+    );
+    expect(translated.language).toBe("de");
+  });
+
   it("falls back to a numbered title when the chapter title is blank", () => {
     const html = renderDocumentHtml({
       bookTitle: "Book",
@@ -162,5 +216,83 @@ describe("renderChapterDocuments", () => {
     expect(documents[0]!.title).toBe("Chapter 5");
     expect(documents[0]!.html).toMatch(/<p>Actual body text\.<\/p>/);
     expect(documents[0]!.html).not.toMatch(/<p>Chapter Five<\/p>/);
+  });
+});
+
+describe("documentLanguage", () => {
+  const serbian = [{
+    index: 0,
+    title: "Поглавље",
+    text: "Ово је довољно дугачак српски одломак написан ћирилицом, са још неколико речи да препознавање има довољно текста.",
+    originalTitle: "Поглавље",
+    originalText: "",
+  }];
+
+  it("takes the language the book is set to over what the text looks like", () => {
+    expect(documentLanguage("de", serbian)).toBe("de");
+  });
+
+  it("reads it off the text when nothing, or an empty string, is set", () => {
+    expect(documentLanguage(null, serbian)).toBe("sr");
+    expect(documentLanguage(undefined, serbian)).toBe("sr");
+    expect(documentLanguage("", serbian)).toBe("sr");
+  });
+});
+
+describe("exportLanguage", () => {
+  it("names a translation's language from a key that is the language's name, or already a code", () => {
+    expect(exportLanguage({ kind: "translation", key: "German" }, "bg")).toBe("de");
+    expect(exportLanguage({ kind: "translation", key: "Chinese (Simplified)" }, "bg")).toBe("zh-Hans");
+    expect(exportLanguage({ kind: "translation", key: "hr" }, "sr")).toBe("hr");
+  });
+
+  it("takes the book's language for a rewrite, whose key is a preset and not a language", () => {
+    expect(exportLanguage({ kind: "transform", key: "eli5" }, "sr")).toBe("sr");
+    expect(exportLanguage({ kind: "transform", key: "custom-za-decu" }, null)).toBeNull();
+  });
+
+  it("takes the book's language for the original, as a code or as a name", () => {
+    expect(exportLanguage(null, "hr")).toBe("hr");
+    expect(exportLanguage(null, "Bulgarian")).toBe("bg");
+    expect(exportLanguage(null, null)).toBeNull();
+    expect(exportLanguage(null, "")).toBeNull();
+  });
+
+  it("says nothing rather than guess when the set language is not one it knows", () => {
+    expect(exportLanguage({ kind: "translation", key: "no such language" }, "sr")).toBeNull();
+    expect(exportLanguage(null, "no such language")).toBeNull();
+  });
+});
+
+describe("readaloudLanguage", () => {
+  it("answers the tag exportLanguage reads", () => {
+    expect(readaloudLanguage({ kind: "translation", key: "German" }, "sr")).toBe("de");
+    expect(readaloudLanguage({ kind: "transform", key: "eli5" }, "sr")).toBe("sr");
+    expect(readaloudLanguage(null, "sr")).toBe("sr");
+  });
+
+  // The builder turns null to "en" and an unreadable name to "und": a language it cannot read must
+  // not come out as English
+  it("names the language itself when it reads as no tag, and leaves nothing-set as null", () => {
+    expect(readaloudLanguage(null, "no such language")).toBe("no such language");
+    expect(readaloudLanguage({ kind: "translation", key: "no such language" }, "sr")).toBe("no such language");
+    expect(readaloudLanguage({ kind: "transform", key: "eli5" }, "no such language")).toBe("no such language");
+    expect(readaloudLanguage(null, null)).toBeNull();
+  });
+});
+
+describe("inferLanguage", () => {
+  it("counts the letters each of Serbian and Bulgarian keeps to itself", () => {
+    const serbian = "Ово је довољно дугачак српски одломак написан ћирилицом, са још неколико речи да препознавање има довољно текста.";
+    const bulgarian = "Това е достатъчно дълъг български абзац за разпознаване на езика, в който се споменава сръбският писател Иво Андрић.";
+    expect(inferLanguage(serbian)).toBe("sr");
+    expect(inferLanguage(bulgarian)).toBe("bg");
+    const macedonian = "Ова е доволно долг македонски абзац напишан на кирилица, со уште неколку зборови за препознавање да има доволно текст. Ќе кажам што ќе правиме утре.";
+    expect(inferLanguage(macedonian)).toBe("mk");
+    // One borrowed Bulgarian word does not make the passage Bulgarian
+    const macedonianWithBulgarian = "Ова е доволно долг македонски абзац напишан на кирилица, со уште неколку зборови за препознавање да има доволно текст. Ќе кажам што ќе правиме утре, читаме за българина.";
+    expect(inferLanguage(macedonianWithBulgarian)).toBe("mk");
+    expect(inferLanguage("This is a long enough English paragraph for detection to work.")).toBe("en");
+    expect(inferLanguage("12345")).toBe("und");
   });
 });

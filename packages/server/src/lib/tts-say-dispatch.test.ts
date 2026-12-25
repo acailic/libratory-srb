@@ -24,7 +24,7 @@ const { mockWriteFile, mockSpawn, mockExecFile, procs } = vi.hoisted(() => ({
     return proc;
   }),
   mockExecFile: vi.fn((_cmd: string, _args: string[], cb: (err: Error | null, stdout: string) => void) => {
-    cb(null, "Daria (Enhanced)    bg_BG    # Hello! My name is Daria.\n");
+    cb(null, "Daria (Enhanced)    bg_BG    # Hello! My name is Daria.\nLana (Croatian (Croatia))    hr_HR    # Bok, zovem se Lana.\n");
   }),
 }));
 
@@ -52,7 +52,7 @@ vi.mock("./kokoro.ts", () => ({
   KokoroAbortedError: class KokoroAbortedError extends Error {},
 }));
 
-import { synthesize } from "./tts.ts";
+import { getPreviewTextForVoice, synthesize } from "./tts.ts";
 
 async function flushAsyncWork() {
   await new Promise((resolve) => setImmediate(resolve));
@@ -108,6 +108,11 @@ describe("tts macOS say dispatcher", () => {
       speed: 1,
     })).rejects.toThrow(/not installed/i);
     expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
+  it("previews a system voice in its own language", async () => {
+    expect(await getPreviewTextForVoice("say:lana-croatian-croatia")).toMatch(/tihom proljetnom jutru/i);
+    expect(await getPreviewTextForVoice("say:daria-enhanced")).toMatch(/пролетна|утрин/i);
   });
 
 });

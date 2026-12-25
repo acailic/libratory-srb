@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { router, publicProcedure } from "../trpc.ts";
-import { listModelBundles, startBundleDownload } from "../lib/model-bundles.ts";
+import { listModelBundles, MODEL_BUNDLE_IDS, startBundleDownload } from "../lib/model-bundles.ts";
 import { INSTALLABLE_ENGINES, engineInstallState, startEngineInstall } from "../lib/engine-install.ts";
 import { installedLocalEngines } from "../lib/tts.ts";
 import { env } from "../env.ts";
@@ -17,6 +17,6 @@ export const modelsRouter = router({
     .input(z.object({ engine: z.enum(INSTALLABLE_ENGINES) }))
     .mutation(({ input }) => startEngineInstall(input.engine)),
   download: publicProcedure
-    .input(z.object({ id: z.string().min(1).max(40) }))
+    .input(z.object({ id: z.enum(MODEL_BUNDLE_IDS) }))
     .mutation(({ input }) => startBundleDownload(input.id)),
 });

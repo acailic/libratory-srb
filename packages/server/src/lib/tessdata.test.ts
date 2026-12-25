@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { downloadPack, listOcrLanguages, manifestEntry, removePack, stageTessdata } from "./tessdata.ts";
+import { downloadPack, listOcrLanguages, manifestEntry, missingPacksForIso, removePack, stageTessdata, type OcrLanguageStatus } from "./tessdata.ts";
 import { TESSDATA_LANGUAGES } from "./tessdata-manifest.ts";
 
 const dirs: string[] = [];
@@ -92,4 +92,17 @@ describe("packs on disk", () => {
     expect(progress.received).toBe(smallest.bytes);
     expect(await readdir(dir)).toEqual([`${smallest.code}.traineddata`]);
   }, 60_000);
+});
+
+describe("missingPacksForIso", () => {
+  const status = (code: string, iso: string | null, installed: boolean): OcrLanguageStatus => ({ ...manifestEntry(code), iso, installed, download: null });
+
+  it("names the packs of a language that are not on disk yet, and none once they all are", () => {
+    const languages = [status("srp", "sr", true), status("srp_latn", "sr", false), status("eng", "en", false)];
+    // A language written in two scripts has two packs; the one on disk is left alone
+    expect(missingPacksForIso(languages, "sr")).toEqual(["srp_latn"]);
+    expect(missingPacksForIso(languages, "en")).toEqual(["eng"]);
+    expect(missingPacksForIso([status("srp", "sr", true), status("srp_latn", "sr", true), status("eng", "en", false)], "sr")).toEqual([]);
+    expect(missingPacksForIso(languages, "de")).toEqual([]);
+  });
 });

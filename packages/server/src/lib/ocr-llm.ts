@@ -20,7 +20,7 @@ import { ExtractAbortedError } from "./marker.ts";
 import { detectScript, pdfPageSizes, parseTsv, type OcrPage, type PdfPageSize } from "./ocr-tesseract.ts";
 import { pdfHasTextLayer } from "./pdf-raw-text.ts";
 import { writeTextLayer, type TextLayerPage, type TextLayerWriter } from "./pdf-text-layer.ts";
-import { packsForScript, tesseractLanguage } from "./tesseract-languages.ts";
+import { languageFollowsScript, packsForScript, tesseractLanguage, tesseractLanguageForScript } from "./tesseract-languages.ts";
 import { ensureTessdata, installedPacks, tesseractEnv } from "./tessdata.ts";
 import type { Box } from "./word-alignment.ts";
 import { placeOcrPage, reconcileNativeBlocks } from "./ocr-geometry.ts";
@@ -364,12 +364,15 @@ async function modelImage(jpeg: string, signal?: AbortSignal): Promise<{ data: B
 
 // Tesseract in the book's language when its pack is installed, else the page's own script picks the
 // pack. Nothing installed for the script means no Tesseract reading rather than a wrong-alphabet one.
+// Serbian follows the page's script here too.
 async function chooseReferencePack(language: string | null, script: string | null, log: LlmOcrInput["log"]): Promise<string | null> {
   await ensureTessdata();
   const installed = await installedPacks();
   if (language) {
     try {
-      const { pack, name } = tesseractLanguage(language);
+      const { pack, name } = languageFollowsScript(language)
+        ? tesseractLanguageForScript(language, script)
+        : tesseractLanguage(language);
       if (installed.includes(pack)) return pack;
       await log(`No ${name} Tesseract pack installed`);
       return null;
@@ -383,8 +386,11 @@ async function chooseReferencePack(language: string | null, script: string | nul
   return pack;
 }
 
-async function makeReference(language: string | null, firstImage: string, pdfPath: string, workDir: string, log: LlmOcrInput["log"], signal?: AbortSignal): Promise<ReferenceReader> {
-  const script = language ? null : await detectScript(firstImage);
+async function makeReference(language: string | null, samplePage: string, pdfPath: string, workDir: string, log: LlmOcrInput["log"], signal?: AbortSignal): Promise<ReferenceReader> {
+  // detectScript runs OSD, whose pack chooseReferencePack would only stage later
+  await ensureTessdata();
+  // A script-following language needs the page's script too, or it can never pick between its packs
+  const script = language && !languageFollowsScript(language) ? null : await detectScript(samplePage);
   const pack = await chooseReferencePack(language, script, log);
   if (!pack) {
     await log("No local OCR pack: the AI text is kept without page positions");
@@ -476,7 +482,9 @@ async function withPreparedPages<T>(
     const images = await renderPages(pdfPath, workDir, sizes.length, log, signal);
     const firstImage = images[0];
     if (!firstImage) throw new Error("No rendered pages for OCR");
-    return await fn({ sizes, images, reference: reference ?? await makeReference(language, firstImage, pdfPath, workDir, log, signal) });
+    // The page the Tesseract engine samples too: a cover is often written in another script than the book
+    const sampleImage = images[Math.min(4, images.length - 1)] ?? firstImage;
+    return await fn({ sizes, images, reference: reference ?? await makeReference(language, sampleImage, pdfPath, workDir, log, signal) });
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => {});
   }

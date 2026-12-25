@@ -204,7 +204,7 @@ function pickChapterHeadingIndices(allBlocks: FlatBlock[]): number[] {
   return bestIndices;
 }
 
-const CHAPTER_NUMBER_PATTERN = /^(chapter|part|глава|раздел|част)\s+(\d{1,3}|[IVXLCDM]{1,7})\b/i;
+const CHAPTER_NUMBER_PATTERN = /^(chapter|part|глава|раздел|част|поглавље|glava|poglavlje|део|deo|dio)\s+(\d{1,3}|[IVXLCDM]{1,7})\b/i;
 
 function parseChapterNumber(raw: string): number {
   if (/^\d+$/.test(raw)) return Number(raw);

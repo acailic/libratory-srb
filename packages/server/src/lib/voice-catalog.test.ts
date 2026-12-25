@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampSpeed, elevenlabsVoiceToEntry, speedRangeFor, voiceCoversLanguage, voiceHasWordTiming, voiceIsForeignIn } from "./voice-catalog.ts";
+import { clampSpeed, elevenlabsVoiceToEntry, engineForVoiceId, languageOfStaticVoice, speedRangeFor, voiceCoversLanguage, voiceHasWordTiming, voiceIsForeignIn } from "./voice-catalog.ts";
 
 describe("voiceHasWordTiming", () => {
   it("names the engines that time words, and Kokoro everywhere but the languages written without spaces", () => {
@@ -16,6 +16,7 @@ describe("voiceHasWordTiming", () => {
     expect(voiceHasWordTiming("bg-piper:dimitar", "bg")).toBe(true);
     expect(voiceHasWordTiming("bg-bgtts:female", "bg")).toBe(true);
     expect(voiceHasWordTiming("loudkit:gosia", "pl")).toBe(true);
+    expect(voiceHasWordTiming("sr-styletts2:dragana", "sr")).toBe(true);
     expect(voiceHasWordTiming("say:daria", "bg")).toBe(false);
     expect(voiceHasWordTiming("pocket:en_female", "en")).toBe(false);
   });
@@ -50,5 +51,14 @@ describe("speed ranges", () => {
     expect(speedRangeFor("kokoro:af_heart")).toEqual({ min: 0.5, max: 2 });
     expect(clampSpeed("elevenlabs:JBFqnCBsd6RMkjVDRZzb", 1.5)).toBe(1.2);
     expect(clampSpeed("bg-piper:dimitar", 1.5)).toBe(1.5);
+  });
+});
+
+describe("the Serbian StyleTTS2 narrators", () => {
+  it("are filed under Serbian and answer for their prefix", () => {
+    expect(languageOfStaticVoice("sr-styletts2:dragana")).toBe("sr");
+    expect(speedRangeFor("sr-styletts2:dragana")).toEqual({ min: 0.5, max: 2 });
+    // The range is the fallback's too, so the row is pinned by what only it says
+    expect(engineForVoiceId("sr-styletts2:dragana")).toBe("narrators");
   });
 });

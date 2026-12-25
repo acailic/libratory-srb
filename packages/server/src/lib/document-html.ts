@@ -1,3 +1,5 @@
+import { languageCode } from "./language-code.ts";
+
 export type DocumentChapter = {
   index: number;
   title: string;
@@ -9,6 +11,7 @@ export type DocumentChapter = {
 type RenderDocumentHtmlOptions = {
   bookTitle: string;
   chapters: DocumentChapter[];
+  language?: string | null;
 };
 
 // Title dedup: the chapter title often repeats as the body's first line. Detected on
@@ -22,12 +25,12 @@ export function titleRepeatsAsFirstLine(originalTitle: string, originalText: str
   return firstLine === title || firstLine.startsWith(title) || title.startsWith(firstLine);
 }
 
-export function renderDocumentHtml({ bookTitle, chapters }: RenderDocumentHtmlOptions): string {
+export function renderDocumentHtml({ bookTitle, chapters, language = null }: RenderDocumentHtmlOptions): string {
   const tocEntries = chapters.map((ch) => `<li><a href="#ch-${ch.index}">${escapeHtml(chapterTitle(ch))}</a></li>`);
   const sections = chapters.map((ch) => chapterSection(ch, `ch-${ch.index}`));
 
   return page({
-    language: inferDocumentLanguage(chapters),
+    language: documentLanguage(language, chapters),
     title: bookTitle,
     css: PRINT_CSS,
     body: `<div class="cover"><h1>${escapeHtml(bookTitle)}</h1></div>
@@ -64,14 +67,14 @@ ${body}
 export type ChapterDocument = { filename: string; title: string; html: string };
 
 // Vivliostyle turns one entry into one spine item, so an EPUB arrives as one file per chapter.
-export function renderChapterDocuments(chapters: DocumentChapter[]): { language: string; documents: ChapterDocument[] } {
-  const language = inferDocumentLanguage(chapters);
+export function renderChapterDocuments(chapters: DocumentChapter[], language: string | null = null): { language: string; documents: ChapterDocument[] } {
+  const writtenIn = documentLanguage(language, chapters);
   return {
-    language,
+    language: writtenIn,
     documents: chapters.map((ch, position) => ({
       filename: `chapter-${String(position + 1).padStart(4, "0")}.html`,
       title: chapterTitle(ch),
-      html: page({ language, title: chapterTitle(ch), css: REFLOW_CSS, body: chapterSection(ch) }),
+      html: page({ language: writtenIn, title: chapterTitle(ch), css: REFLOW_CSS, body: chapterSection(ch) }),
     })),
   };
 }
@@ -107,16 +110,61 @@ function normalizeForComparison(value: string): string {
   return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
+// The language set on the export wins; an empty one counts as unset. Without one it is read off
+// the text.
+export function documentLanguage(set: string | null | undefined, chapters: DocumentChapter[]): string {
+  return set ? set : inferDocumentLanguage(chapters);
+}
+
+// What an export is written in, as a language tag — or null when that is unknown, which leaves
+// it to the text. A translation's key is its language's name; a rewrite's key is a preset id and
+// the rewrite is written in the book's language, as the original is. The book's language is a
+// code now and was a name in older rows: languageCode reads both, and "und" is its word for
+// unknown.
+export function exportLanguage(
+  exported: { kind: "translation" | "transform" | undefined; key: string } | null | undefined,
+  bookLanguage: string | null,
+): string | null {
+  const writtenIn = exported?.kind === "translation" ? exported.key : bookLanguage;
+  const code = writtenIn ? languageCode(writtenIn) : null;
+  return code && code !== "und" ? code : null;
+}
+
+// What a read-along EPUB's builder is told the text is written in. A language that reads as no tag
+// still names itself: the builder turns an unreadable name to "und", where null would claim English.
+export function readaloudLanguage(
+  exported: { kind: "translation" | "transform" | undefined; key: string } | null | undefined,
+  bookLanguage: string | null,
+): string | null {
+  return exportLanguage(exported, bookLanguage)
+    ?? (exported?.kind === "translation" ? exported.key : bookLanguage);
+}
+
 export function inferDocumentLanguage(chapters: DocumentChapter[]): string {
   return inferLanguage(chapters.map((ch) => ch.text.slice(0, 2000)).join(" "));
 }
 
-// Script counting only: enough to tell the two languages this app is used with apart, and "und"
-// rather than a guess for anything else.
+// Script counting tells the writing systems apart. Serbian, Macedonian and Bulgarian share one, so
+// the letters each keeps to itself tell them apart: ђ ћ are Serbian alone, ќ ѓ ѕ Macedonian alone,
+// ј љ њ џ belong to both and to neither Bulgarian, and ъ щ ю я are Bulgarian. A Macedonian page
+// with none of its three letters in the sample reads as Serbian. "und" rather than a guess for
+// anything else.
+const SERBIAN_ALONE = /[ђћЂЋ]/g;
+const MACEDONIAN_ALONE = /[ќѓѕЌЃЅ]/g;
+const SERBIAN_OR_MACEDONIAN = /[јљњџЈЉЊЏ]/g;
+const BULGARIAN_ALONE = /[ъщюяЪЩЮЯ]/g;
+
 export function inferLanguage(sample: string): string {
   const cyrillic = sample.match(/[Ѐ-ӿ]/g)?.length ?? 0;
   const latin = sample.match(/[A-Za-z]/g)?.length ?? 0;
-  if (cyrillic > latin * 2 && cyrillic > 20) return "bg";
+  if (cyrillic > latin * 2 && cyrillic > 20) {
+    const shared = sample.match(SERBIAN_OR_MACEDONIAN)?.length ?? 0;
+    const serbian = shared + (sample.match(SERBIAN_ALONE)?.length ?? 0);
+    const macedonian = shared + (sample.match(MACEDONIAN_ALONE)?.length ?? 0);
+    const bulgarian = sample.match(BULGARIAN_ALONE)?.length ?? 0;
+    if (serbian <= bulgarian && macedonian <= bulgarian) return "bg";
+    return macedonian > serbian ? "mk" : "sr";
+  }
   if (latin > cyrillic * 2 && latin > 20) return "en";
   return "und";
 }

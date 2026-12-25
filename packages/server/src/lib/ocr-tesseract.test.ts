@@ -83,6 +83,17 @@ describe("runTesseractOcr", () => {
       runTesseractOcr({ pdfPath: FIXTURE, outPdfPath, language: "bg", workDir, log: async () => {} }),
     ).rejects.toThrow(/Bulgarian language pack \(bul\.traineddata\)/);
   });
+
+  it("reads a Serbian book in the script on the page, and names the pack that script needs", async () => {
+    const { outPdfPath, workDir } = await scratch();
+
+    // The fixture is a Latin-script page, so Serbian asks for the Latin pack — which the mocked
+    // installed list above does not have.
+    await expect(
+      runTesseractOcr({ pdfPath: FIXTURE, outPdfPath, language: "sr", workDir, log: async () => {} }),
+    ).rejects.toThrow(/Serbian, Latin language pack \(srp_latn\.traineddata\)/);
+    expect(await exists(outPdfPath)).toBe(false);
+  }, 60_000);
 });
 
 describe("parseTsv", () => {

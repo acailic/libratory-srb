@@ -1,10 +1,11 @@
+import type { ModelBundleId } from "../../../server/src/lib/model-bundles.ts";
 import { trpc } from "../trpc.ts";
 import { DownloadNotice } from "./DownloadNotice.tsx";
 
 // Setup no longer downloads ~11 GB of models nobody asked for. Each optional bundle arrives at the
 // one place its feature is requested, which is the same bargain PocketLanguageNotice already makes
 // for voices — see that component for the shape this follows.
-export function useModelBundle(id: string) {
+export function useModelBundle(id: ModelBundleId) {
   const { data: bundles, error } = trpc.models.list.useQuery(undefined, {
     // Only while something is downloading; otherwise this costs a Python start per poll
     // Matches the reporter's own 2s tick in models.py, so the number moves rather than jumping
@@ -22,7 +23,7 @@ export function useModelBundle(id: string) {
   };
 }
 
-export function ModelBundleNotice({ id, verb }: { id: string; verb: string }) {
+export function ModelBundleNotice({ id, verb, className = "" }: { id: ModelBundleId; verb: string; className?: string }) {
   const utils = trpc.useUtils();
   const { bundle, error } = useModelBundle(id);
   const download = trpc.models.download.useMutation({ onSuccess: () => void utils.models.list.invalidate() });
@@ -31,7 +32,7 @@ export function ModelBundleNotice({ id, verb }: { id: string; verb: string }) {
   // queue and die in a worker with a Python traceback nobody sees.
   if (error) {
     return (
-      <p className="rounded-md border border-(--border) bg-(--bg-subtle) px-3 py-2 text-xs text-(--danger-text)" data-testid={`model-probe-error-${id}`}>
+      <p className={`rounded-md border border-(--border) bg-(--bg-subtle) px-3 py-2 text-xs text-(--danger-text) ${className}`} data-testid={`model-probe-error-${id}`}>
         Could not check which models are installed: {error.message}
       </p>
     );
@@ -41,6 +42,7 @@ export function ModelBundleNotice({ id, verb }: { id: string; verb: string }) {
   const gb = (bundle.approxMb / 1024).toFixed(1);
   return (
     <DownloadNotice
+      className={className}
       testIdPrefix={`model-${id}`}
       settledLabel={bundle.label}
       buttonLabel={`Download (${gb} GB)`}

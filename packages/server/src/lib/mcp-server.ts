@@ -12,9 +12,9 @@ import { and, asc, desc, eq, ilike, inArray, isNull, ne, sql } from "drizzle-orm
 import { createPdfBook, ensurePdfDir, newPdfBookId, pdfFileName, MAX_LANGUAGE_CHARS } from "./pdf-books.ts";
 import { modelKeySchema } from "./llm.ts";
 import { listAllVoices } from "./voice-list.ts";
-import { bundleInstalled, listModelBundles, readCapabilities, startBundleDownload } from "./model-bundles.ts";
+import { bundleInstalled, listModelBundles, MODEL_BUNDLE_IDS, readCapabilities, startBundleDownload } from "./model-bundles.ts";
 import { SURYA_BUNDLE } from "./ocr-surya.ts";
-import { listOcrLanguages, packCodeSchema, startPackDownload } from "./tessdata.ts";
+import { listOcrLanguages, missingPacksForIso, packCodeSchema, startPackDownload } from "./tessdata.ts";
 import { listPocketLanguages } from "./pocket-languages.ts";
 import { LLM_SECRETS, isConfigured, secretStatus } from "./secrets.ts";
 import { detectLanguage } from "./detect-language.ts";
@@ -798,8 +798,8 @@ export function createMcpServer(profileId: string, { origin }: { origin?: string
     "list_voices",
     {
       description:
-        "Every narrator voice this installation can use, with the language each reads: local engines (Kokoro, Pocket TTS, loudkit once downloaded, the Bulgarian narrators — BgTTS-38M, Piper, MMS — installed macOS voices) " +
-        "and whether its recordings carry word timing (wordTiming: true — words light up as read, and two-language reading links words; false means sentence level: Kokoro's Mandarin voices, Pocket, MMS and macOS voices; Kokoro's other languages, Piper, BgTTS and loudkit time words). " +
+        "Every narrator voice this installation can use, with the language each reads: local engines (Kokoro, Pocket TTS, loudkit once downloaded, the Bulgarian narrators — BgTTS-38M, Piper, MMS — the Serbian StyleTTS2 narrators once downloaded, installed macOS voices) " +
+        "and whether its recordings carry word timing (wordTiming: true — words light up as read, and two-language reading links words; false means sentence level: Kokoro's Mandarin voices, Pocket, MMS and macOS voices; Kokoro's other languages, Piper, BgTTS, loudkit and the Serbian StyleTTS2 narrators time words). " +
         "and cloud ones behind a configured key (Cartesia, ElevenLabs — metered). Filter by language code to find a voice for a book; " +
         "with a language filter, native: false marks a voice that reads it in another language's accent (every ElevenLabs voice is listed under every language its model reads) — prefer native ones.",
       inputSchema: {
@@ -847,16 +847,27 @@ export function createMcpServer(profileId: string, { origin }: { origin?: string
       description: "Download a missing model bundle, Tesseract OCR language pack, or Pocket TTS language. Returns at once; watch get_capabilities for installed/downloading/error.",
       inputSchema: {
         kind: z.enum(["bundle", "ocrLanguage", "pocketLanguage"]),
-        id: z.string().min(1).max(40).describe("Bundle id, Tesseract pack code or ISO language code (bul or bg), or Pocket language code from get_capabilities"),
+        id: z.string().min(1).max(40).describe("Bundle id, Tesseract pack code or ISO language code (bul or bg — for a language written in two scripts, such as Serbian, an ISO code downloads the packs of it still missing), or Pocket language code from get_capabilities"),
       },
     },
     async ({ kind, id }) => {
       switch (kind) {
-        case "bundle":
-          return json(startBundleDownload(id));
+        case "bundle": {
+          // The wire takes any string; the bundle ids are a union from here on
+          const bundle = MODEL_BUNDLE_IDS.find((candidate) => candidate === id);
+          if (!bundle) throw new Error(`No model bundle "${id}" — one of: ${MODEL_BUNDLE_IDS.join(", ")}`);
+          return json(startBundleDownload(bundle));
+        }
         case "ocrLanguage": {
-          const byIso = (await listOcrLanguages()).find((l) => l.iso === id.toLowerCase())?.code;
-          const code = packCodeSchema.safeParse(byIso ?? id);
+          const wanted = id.toLowerCase();
+          const languages = await listOcrLanguages();
+          // Asked for by ISO code, a language arrives whole and the packs on disk are left alone
+          // (missingPacksForIso); by pack code it is always started.
+          if (languages.some((l) => l.iso === wanted)) {
+            const started = missingPacksForIso(languages, wanted).map((code) => startPackDownload(code).started);
+            return json({ started: started.some(Boolean) });
+          }
+          const code = packCodeSchema.safeParse(id);
           if (!code.success) throw new Error(`No Tesseract language pack for "${id}" — pass a pack code or ISO code such as bul or bg`);
           return json(startPackDownload(code.data));
         }

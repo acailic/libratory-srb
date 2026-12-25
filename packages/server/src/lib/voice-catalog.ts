@@ -43,6 +43,7 @@ export const KOKORO_LANGUAGE_BY_PREFIX: Record<string, string> = {
 
 export function languageOfStaticVoice(voiceId: string): string {
   if (voiceId.startsWith("bg-")) return "bg";
+  if (voiceId.startsWith("sr-styletts2:")) return "sr";
   if (voiceId.startsWith("kokoro:")) {
     return KOKORO_LANGUAGE_BY_PREFIX[voiceId.charAt("kokoro:".length)] ?? "en";
   }
@@ -141,12 +142,37 @@ export const kokoroVoiceGroups: VoiceGroup[] = [
   },
 ];
 
+// adlinga/styletts2-76m-serbian at a pinned revision: nine preset voices in the model's own
+// order. No gender is published for them, and none is guessed from a name.
+export const SR_VOICES = [
+  "dragana",
+  "fisherman",
+  "businessman",
+  "student",
+  "vendor",
+  "librarian",
+  "girl",
+  "instructor",
+  "presenter",
+] as const;
+
+export const serbianVoices: Voice[] = SR_VOICES.map((name) => ({
+  id: `sr-styletts2:${name}`,
+  label: name.charAt(0).toUpperCase() + name.slice(1),
+  gender: null,
+  grade: "76M",
+  supportsSpeed: false,
+  note: "StyleTTS2-76M",
+  language: "sr",
+}));
+
 export const narratorVoices: Voice[] = [
   { id: "bg-mms:bul", label: "MMS Bulgarian (Meta)", gender: null, grade: "VITS", supportsSpeed: false, note: "Meta MMS" },
   { id: "bg-piper:dimitar", label: "Dimitar (Piper)", gender: "M", grade: "VITS", supportsSpeed: true, note: "Piper, CPU", requiresEngine: "piper" },
   { id: "bg-bgtts:female", label: "BgTTS-38M female", gender: "F", grade: "38M", supportsSpeed: false, note: "BgTTS-38M V2, CPU", requiresEngine: "bgtts" },
   { id: "bg-bgtts:male", label: "BgTTS-38M male", gender: "M", grade: "38M", supportsSpeed: false, note: "BgTTS-38M V2, CPU", requiresEngine: "bgtts" },
   { id: "bg-bgtts:male2", label: "BgTTS-38M male 2", gender: "M", grade: "38M", supportsSpeed: false, note: "BgTTS-38M V2, CPU", requiresEngine: "bgtts" },
+  ...serbianVoices,
 ];
 
 // loudkit's CC0 voices (its docs/voices/roster/provenance.json), each in the one language it reads.
@@ -209,6 +235,7 @@ export const ENGINE_PREFIXES: { prefix: string; engine: VoiceEngine; supportsSpe
   { prefix: "pocket:", engine: "pocket", supportsSpeed: false },
   { prefix: "loudkit:", engine: "loudkit", supportsSpeed: true },
   { prefix: "bg-piper:", engine: "narrators", supportsSpeed: true },
+  { prefix: "sr-styletts2:", engine: "narrators", supportsSpeed: false },
   { prefix: "bg-", engine: "narrators", supportsSpeed: false },
 ];
 
@@ -235,9 +262,10 @@ const UNSPACED_LANGUAGES = new Set(["zh", "ja"]);
 // (scripts/phoneme_words.py) — which needs spaces between words, so not Mandarin. Piper's come from
 // its durations the same way, BgTTS's from its own cross-attention (scripts/attention_words.py),
 // loudkit's from its generator's self-attention (scripts/loudkit_attention.py).
+// The Serbian StyleTTS2 narrators come from their per-phoneme durations the way Piper's do.
 // Pocket, MMS and the macOS voices give chunk boundaries only.
 export function voiceHasWordTiming(voiceId: string, language?: string | null): boolean {
-  if (voiceId.startsWith("bg-piper:") || voiceId.startsWith("bg-bgtts:") || voiceId.startsWith("loudkit:")) return true;
+  if (voiceId.startsWith("bg-piper:") || voiceId.startsWith("bg-bgtts:") || voiceId.startsWith("loudkit:") || voiceId.startsWith("sr-styletts2:")) return true;
   const engine = engineForVoiceId(voiceId);
   if (engine === "cartesia") return true;
   // ElevenLabs times characters, and charactersToWords groups them at spaces — a sentence of

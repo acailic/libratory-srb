@@ -21,16 +21,47 @@ export function packName(pack: string): string {
   return TESSDATA_LANGUAGES.find((l) => l.code === pack)?.name ?? pack;
 }
 
-const ISO_BY_PACK: Record<string, string> = Object.fromEntries(Object.entries(PACK_BY_ISO).map(([iso, p]) => [p, iso]));
+const ISO_BY_PACK: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(PACK_BY_ISO).map(([iso, p]) => [p, iso])),
+  // The Latin pack belongs to the same language: picking it on the OCR page saves that language
+  srp_latn: "sr",
+};
 
 export function isoForPack(pack: string): string | null {
-  return ISO_BY_PACK[pack] ?? null;
+  // Own keys only: a plain lookup answers Object's own "constructor" for that name
+  return Object.hasOwn(ISO_BY_PACK, pack) ? ISO_BY_PACK[pack] ?? null : null;
 }
 
 export function tesseractLanguage(code: string | null): TesseractLanguage {
   if (!code) return { pack: "eng", name: "English" };
-  const pack = PACK_BY_ISO[code.trim().toLowerCase()];
+  const wanted = code.trim().toLowerCase();
+  // Own keys only: a plain lookup answers Object's own "constructor" for that name
+  const pack = Object.hasOwn(PACK_BY_ISO, wanted) ? PACK_BY_ISO[wanted] : undefined;
   if (!pack) throw new Error(`Tesseract has no language pack mapped for "${code}"`);
+  return { pack, name: packName(pack) };
+}
+
+// Serbian is written in two scripts and the page says which. Every other language has one pack.
+const PACK_BY_LANGUAGE_AND_SCRIPT: Record<string, Record<string, string>> = {
+  sr: { Cyrillic: "srp", Latin: "srp_latn" },
+};
+
+export function languageFollowsScript(language: string | null): boolean {
+  // Own keys only: `in` is true for inherited ones such as "constructor". hasOwn's PropertyKey
+  // rejects null, so the guard stays.
+  return language !== null && Object.hasOwn(PACK_BY_LANGUAGE_AND_SCRIPT, language);
+}
+
+// The language's first pack stands in when the page's script is unknown or is neither of its two.
+export function tesseractLanguageForScript(language: string, script: string | null): TesseractLanguage {
+  // Own keys only: a plain lookup answers Object's own "constructor" for that name
+  const packs = Object.hasOwn(PACK_BY_LANGUAGE_AND_SCRIPT, language)
+    ? PACK_BY_LANGUAGE_AND_SCRIPT[language]
+    : undefined;
+  if (!packs) throw new Error(`"${language}" is read with one pack whatever the script`);
+  const own = script !== null && Object.hasOwn(packs, script) ? packs[script] : undefined;
+  const pack = own ?? Object.values(packs)[0];
+  if (pack === undefined) throw new Error(`No Tesseract pack mapped for "${language}"`);
   return { pack, name: packName(pack) };
 }
 
@@ -67,5 +98,7 @@ const PACKS_BY_SCRIPT: Record<string, string[]> = {
 };
 
 export function packsForScript(script: string | null): string[] {
-  return script ? PACKS_BY_SCRIPT[script] ?? [] : [];
+  // Own keys only: a plain lookup answers Object's own "constructor" for that name
+  const packs = script !== null && Object.hasOwn(PACKS_BY_SCRIPT, script) ? PACKS_BY_SCRIPT[script] : undefined;
+  return packs ?? [];
 }

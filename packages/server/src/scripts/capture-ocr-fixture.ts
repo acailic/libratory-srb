@@ -2,7 +2,11 @@
 // so the whole chain — alignment, layout, page joins, the text layer, geometry, the reader's
 // rects — can be tested on a real book with no PDF, no OCR binary and no model call:
 //
-//   pnpm --filter @libratory/server exec tsx src/scripts/capture-ocr-fixture.ts <pdf> <outDir> <fixtureDir> [--language bg]
+//   pnpm --filter @libratory/server exec tsx src/scripts/capture-ocr-fixture.ts <pdf> <outDir> <fixtureDir> [--language bg] [--script Cyrillic|Latin]
+//
+// --script stands in for the page's script the product reads with OSD: it picks between the packs
+// of a language written in two scripts (Serbian) and selects the recogniser macOS Vision reads the
+// words with. Only "Cyrillic" and "Latin" are accepted.
 //
 // <outDir> is the file's outDir holding llm-pages.json (the model's pages as read). Writes
 // pages.json, sizes.json (page sizes in points), vision/pg-NN.tsv (Apple Vision, macOS) and
@@ -17,17 +21,23 @@ import { promisify } from "node:util";
 import { LLM_PAGE_EDGE, LLM_PAGES_FILE } from "../lib/ocr-llm.ts";
 import { pdfPageSizes } from "../lib/ocr-tesseract.ts";
 import { visionBinary, visionLanguage } from "../lib/ocr-vision.ts";
-import { tesseractLanguage } from "../lib/tesseract-languages.ts";
+import { languageFollowsScript, tesseractLanguage, tesseractLanguageForScript } from "../lib/tesseract-languages.ts";
 import { ensureTessdata, tesseractEnv } from "../lib/tessdata.ts";
 
 const execFileAsync = promisify(execFile);
 const [pdf, outDir, fixtureDir] = process.argv.slice(2);
 if (!pdf || !outDir || !fixtureDir) {
-  console.error("usage: capture-ocr-fixture.ts <pdf> <outDir> <fixtureDir> [--language xx]");
+  console.error("usage: capture-ocr-fixture.ts <pdf> <outDir> <fixtureDir> [--language xx] [--script Cyrillic|Latin]");
   process.exit(2);
 }
 const languageAt = process.argv.indexOf("--language");
 const language = languageAt === -1 ? null : process.argv[languageAt + 1] ?? null;
+const scriptAt = process.argv.indexOf("--script");
+const scriptArg = scriptAt === -1 ? null : process.argv[scriptAt + 1] ?? null;
+if (scriptArg !== null && scriptArg !== "Cyrillic" && scriptArg !== "Latin") {
+  console.error("--script must be Cyrillic or Latin");
+  process.exit(2);
+}
 
 const sizes = await pdfPageSizes(pdf);
 await mkdir(path.join(fixtureDir, "vision"), { recursive: true });
@@ -40,9 +50,11 @@ try {
   await execFileAsync("pdftoppm", ["-scale-to", String(LLM_PAGE_EDGE), "-jpeg", "-jpegopt", "quality=85", "-gray", pdf, path.join(work, "pg")], { timeout: 600_000 });
   const images = (await readdir(work)).filter((f) => f.endsWith(".jpg")).sort();
   await ensureTessdata();
-  const pack = tesseractLanguage(language).pack;
+  const pack = language && languageFollowsScript(language)
+    ? tesseractLanguageForScript(language, scriptArg).pack
+    : tesseractLanguage(language).pack;
   const binary = await visionBinary();
-  const vision = binary ? visionLanguage(language, null) : null;
+  const vision = binary ? visionLanguage(language, scriptArg) : null;
   for (const [i, image] of images.entries()) {
     const name = `pg-${String(i + 1).padStart(2, "0")}.tsv`;
     const { stdout: tsv } = await execFileAsync("tesseract", [path.join(work, image), "-", "-l", pack, "tsv"], { env: tesseractEnv(), maxBuffer: 64 * 1024 * 1024 });
