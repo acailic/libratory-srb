@@ -14,6 +14,7 @@ const LANGUAGE_CODES: Record<string, string> = {
 export function languageCode(language: string | null): string {
   if (!language) return "en";
   const value = language.trim().toLowerCase();
-  if (LANGUAGE_CODES[value]) return LANGUAGE_CODES[value];
+  // Own keys only: a plain lookup answers Object's own names, "constructor" among them
+  if (Object.hasOwn(LANGUAGE_CODES, value)) return LANGUAGE_CODES[value] ?? "und";
   return /^[a-z]{2,3}(-[a-z0-9]+)*$/.test(value) ? value : "und";
 }

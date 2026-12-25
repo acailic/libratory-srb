@@ -22,6 +22,9 @@ describe("visionLanguage", () => {
     expect(visionLanguage(null, "Cyrillic")).toEqual({ code: "ru-RU", native: false });
     expect(visionLanguage("hu", null)).toEqual({ code: "en-US", native: false });
     expect(visionLanguage(null, null)).toBeNull();
+    // An inherited name is neither a language nor a script: "constructor" is Object.prototype's
+    expect(visionLanguage("constructor", null)).toEqual({ code: "en-US", native: false });
+    expect(visionLanguage(null, "constructor")).toBeNull();
   });
 });
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isoForPack, languageFollowsScript, tesseractLanguage, tesseractLanguageForScript } from "./tesseract-languages.ts";
+import { isoForPack, languageFollowsScript, packsForScript, tesseractLanguage, tesseractLanguageForScript } from "./tesseract-languages.ts";
 
 // Mirrors BOOK_LANGUAGE_OPTIONS in packages/web/src/lib/languages.ts, which the server cannot import.
 const BOOK_LANGUAGE_CODES = [
@@ -39,8 +39,17 @@ describe("tesseractLanguage", () => {
     // inherited from Object.prototype, not one of the language's own keys.
     expect(tesseractLanguageForScript("sr", "Han")).toEqual({ pack: "srp", name: "Serbian" });
     expect(languageFollowsScript("constructor")).toBe(false);
+    // …and so do the script's own lookup and the table that maps a script to its packs
+    expect(tesseractLanguageForScript("sr", "constructor")).toEqual({ pack: "srp", name: "Serbian" });
+    expect(packsForScript("constructor")).toEqual([]);
 
     expect(() => tesseractLanguageForScript("bg", "Cyrillic")).toThrow(/"bg"/);
+  });
+
+  it("refuses an inherited lookup name for what it is", () => {
+    expect(() => tesseractLanguage("constructor")).toThrow(/no language pack mapped/);
+    expect(isoForPack("constructor")).toBeNull();
+    expect(() => tesseractLanguageForScript("constructor", "Latin")).toThrow(/one pack/);
   });
 
   it("files both Serbian packs under Serbian, so choosing either saves the book's language", () => {

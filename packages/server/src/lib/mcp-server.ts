@@ -14,7 +14,7 @@ import { modelKeySchema } from "./llm.ts";
 import { listAllVoices } from "./voice-list.ts";
 import { bundleInstalled, listModelBundles, readCapabilities, startBundleDownload } from "./model-bundles.ts";
 import { SURYA_BUNDLE } from "./ocr-surya.ts";
-import { listOcrLanguages, packCodeSchema, startPackDownload } from "./tessdata.ts";
+import { listOcrLanguages, missingPacksForIso, packCodeSchema, startPackDownload } from "./tessdata.ts";
 import { listPocketLanguages } from "./pocket-languages.ts";
 import { LLM_SECRETS, isConfigured, secretStatus } from "./secrets.ts";
 import { detectLanguage } from "./detect-language.ts";
@@ -847,7 +847,7 @@ export function createMcpServer(profileId: string, { origin }: { origin?: string
       description: "Download a missing model bundle, Tesseract OCR language pack, or Pocket TTS language. Returns at once; watch get_capabilities for installed/downloading/error.",
       inputSchema: {
         kind: z.enum(["bundle", "ocrLanguage", "pocketLanguage"]),
-        id: z.string().min(1).max(40).describe("Bundle id, Tesseract pack code or ISO language code (bul or bg — for a language written in two scripts, such as Serbian, an ISO code downloads both of its packs), or Pocket language code from get_capabilities"),
+        id: z.string().min(1).max(40).describe("Bundle id, Tesseract pack code or ISO language code (bul or bg — for a language written in two scripts, such as Serbian, an ISO code downloads the packs of it still missing), or Pocket language code from get_capabilities"),
       },
     },
     async ({ kind, id }) => {
@@ -856,10 +856,14 @@ export function createMcpServer(profileId: string, { origin }: { origin?: string
           return json(startBundleDownload(id));
         case "ocrLanguage": {
           const wanted = id.toLowerCase();
-          const byIso = (await listOcrLanguages()).filter((l) => l.iso === wanted).map((l) => l.code);
-          // A language written in two scripts has two packs and the page's script picks between them
-          if (byIso.length > 1) return json({ started: byIso.map((code) => ({ code, ...startPackDownload(code) })) });
-          const code = packCodeSchema.safeParse(byIso[0] ?? id);
+          const languages = await listOcrLanguages();
+          // Asked for by ISO code, a language arrives whole and the packs on disk are left alone
+          // (missingPacksForIso); by pack code it is always started.
+          if (languages.some((l) => l.iso === wanted)) {
+            const started = missingPacksForIso(languages, wanted).map((code) => startPackDownload(code).started);
+            return json({ started: started.some(Boolean) });
+          }
+          const code = packCodeSchema.safeParse(id);
           if (!code.success) throw new Error(`No Tesseract language pack for "${id}" — pass a pack code or ISO code such as bul or bg`);
           return json(startPackDownload(code.data));
         }

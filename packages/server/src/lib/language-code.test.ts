@@ -22,4 +22,16 @@ describe("languageCode", () => {
     expect(languageCode(null)).toBe("en");
     expect(languageCode("Klingon")).toBe("und");
   });
+
+  // The read-along builder's contract rests on these two: null is en, an unreadable name is und
+  it("answers und for the export's unreadable name and en for nothing set", () => {
+    expect(languageCode("no such language")).toBe("und");
+    expect(languageCode(null)).toBe("en");
+  });
+
+  it("does not read an inherited name as a language", () => {
+    expect(languageCode("constructor")).toBe("und");
+    expect(languageCode("toString")).toBe("und");
+    expect(languageCode("__proto__")).toBe("und");
+  });
 });

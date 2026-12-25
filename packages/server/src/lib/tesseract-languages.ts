@@ -28,12 +28,15 @@ const ISO_BY_PACK: Record<string, string> = {
 };
 
 export function isoForPack(pack: string): string | null {
-  return ISO_BY_PACK[pack] ?? null;
+  // Own keys only: a plain lookup answers Object's own "constructor" for that name
+  return Object.hasOwn(ISO_BY_PACK, pack) ? ISO_BY_PACK[pack] ?? null : null;
 }
 
 export function tesseractLanguage(code: string | null): TesseractLanguage {
   if (!code) return { pack: "eng", name: "English" };
-  const pack = PACK_BY_ISO[code.trim().toLowerCase()];
+  const wanted = code.trim().toLowerCase();
+  // Own keys only: a plain lookup answers Object's own "constructor" for that name
+  const pack = Object.hasOwn(PACK_BY_ISO, wanted) ? PACK_BY_ISO[wanted] : undefined;
   if (!pack) throw new Error(`Tesseract has no language pack mapped for "${code}"`);
   return { pack, name: packName(pack) };
 }
@@ -51,9 +54,13 @@ export function languageFollowsScript(language: string | null): boolean {
 
 // The language's first pack stands in when the page's script is unknown or is neither of its two.
 export function tesseractLanguageForScript(language: string, script: string | null): TesseractLanguage {
-  const packs = PACK_BY_LANGUAGE_AND_SCRIPT[language];
+  // Own keys only: a plain lookup answers Object's own "constructor" for that name
+  const packs = Object.hasOwn(PACK_BY_LANGUAGE_AND_SCRIPT, language)
+    ? PACK_BY_LANGUAGE_AND_SCRIPT[language]
+    : undefined;
   if (!packs) throw new Error(`"${language}" is read with one pack whatever the script`);
-  const pack = (script !== null ? packs[script] : undefined) ?? Object.values(packs)[0];
+  const own = script !== null && Object.hasOwn(packs, script) ? packs[script] : undefined;
+  const pack = own ?? Object.values(packs)[0];
   if (pack === undefined) throw new Error(`No Tesseract pack mapped for "${language}"`);
   return { pack, name: packName(pack) };
 }
@@ -91,5 +98,7 @@ const PACKS_BY_SCRIPT: Record<string, string[]> = {
 };
 
 export function packsForScript(script: string | null): string[] {
-  return script ? PACKS_BY_SCRIPT[script] ?? [] : [];
+  // Own keys only: a plain lookup answers Object's own "constructor" for that name
+  const packs = script !== null && Object.hasOwn(PACKS_BY_SCRIPT, script) ? PACKS_BY_SCRIPT[script] : undefined;
+  return packs ?? [];
 }

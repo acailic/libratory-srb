@@ -5,7 +5,8 @@
 //   pnpm --filter @libratory/server exec tsx src/scripts/capture-ocr-fixture.ts <pdf> <outDir> <fixtureDir> [--language bg] [--script Cyrillic|Latin]
 //
 // --script stands in for the page's script the product reads with OSD: it picks between the packs
-// of a language written in two scripts (Serbian) and is otherwise unused.
+// of a language written in two scripts (Serbian) and selects the recogniser macOS Vision reads the
+// words with. Only "Cyrillic" and "Latin" are accepted.
 //
 // <outDir> is the file's outDir holding llm-pages.json (the model's pages as read). Writes
 // pages.json, sizes.json (page sizes in points), vision/pg-NN.tsv (Apple Vision, macOS) and
@@ -33,6 +34,10 @@ const languageAt = process.argv.indexOf("--language");
 const language = languageAt === -1 ? null : process.argv[languageAt + 1] ?? null;
 const scriptAt = process.argv.indexOf("--script");
 const scriptArg = scriptAt === -1 ? null : process.argv[scriptAt + 1] ?? null;
+if (scriptArg !== null && scriptArg !== "Cyrillic" && scriptArg !== "Latin") {
+  console.error("--script must be Cyrillic or Latin");
+  process.exit(2);
+}
 
 const sizes = await pdfPageSizes(pdf);
 await mkdir(path.join(fixtureDir, "vision"), { recursive: true });

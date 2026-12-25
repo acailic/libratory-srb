@@ -34,9 +34,11 @@ export type VisionLanguage = { code: string; native: boolean };
 
 /** The recogniser for a book's language, or for the page's script when the language has none; null when neither is known. */
 export function visionLanguage(language: string | null, script: string | null): VisionLanguage | null {
-  if (language && NATIVE[language]) return { code: NATIVE[language], native: true };
+  // Own keys only, both times: a plain lookup answers Object's own "constructor" for that name
+  const native = language && Object.hasOwn(NATIVE, language) ? NATIVE[language] : undefined;
+  if (native) return { code: native, native: true };
   const inferred = script ?? (language && CYRILLIC.has(language) ? "Cyrillic" : language ? "Latin" : null);
-  const code = inferred ? BY_SCRIPT[inferred] : null;
+  const code = inferred && Object.hasOwn(BY_SCRIPT, inferred) ? BY_SCRIPT[inferred] : undefined;
   return code ? { code, native: false } : null;
 }
 
