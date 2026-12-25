@@ -2,12 +2,13 @@
 """Serbian narrator: StyleTTS2-76M (adlinga/styletts2-76m-serbian), nine preset voices, 24 kHz.
 
 The same contract as the other narrator scripts (synthesize_mms_tts.py): JSON events on stdout
-(chunks, progress, done — plus notice when a chunk had to be rewritten), chunks separated by \f in
-the input file, audio streamed into <output>.partial and renamed when whole, resume from the chunk
-files, HF_HUB_OFFLINE=1 set by the caller. Word timings come from the model's own per-phoneme
-durations: scripts/sr_styletts2/timings.py places them, scripts/phoneme_words.py aligns the words,
-on a transliterated copy of the chunk so Cyrillic text places too. No --speed: the model has no
-speed parameter.
+(chunks, progress, done — plus a notice when a chunk had to be rewritten, and when a chunk will be
+highlighted as a whole because its words could not be timed), chunks separated by \f in the input
+file, audio streamed into <output>.partial and renamed when whole, resume from the chunk files,
+HF_HUB_OFFLINE=1 set by the caller. Word timings come from the model's own per-phoneme durations:
+scripts/sr_styletts2/timings.py places them, scripts/phoneme_words.py aligns the words on a
+transliterated copy of the chunk's rewritten tokens so Cyrillic text places too, and timings.py
+folds their times back onto the page's own tokens. No --speed: the model has no speed parameter.
 """
 
 import argparse
@@ -33,8 +34,8 @@ from chunk_io import load_existing_chunk, read_chunks, write_chunk_manifest, wri
 from phoneme_words import chunk_words  # noqa: E402
 from sr_styletts2.prepare_serbian_tts_g2p import latinize  # noqa: E402
 from sr_styletts2.serbian_tts import SerbianTTS, VOICES  # noqa: E402
-from sr_styletts2.text_guard import speakable  # noqa: E402
-from sr_styletts2.timings import SAMPLES_PER_FRAME, key_text, timed_pieces, to_ipa  # noqa: E402
+from sr_styletts2.text_guard import rewrite_tokens, speakable  # noqa: E402
+from sr_styletts2.timings import SAMPLES_PER_FRAME, key_text, page_words, timed_pieces, to_ipa  # noqa: E402
 
 SR_REPO = "adlinga/styletts2-76m-serbian"
 SR_REVISION = "5b451e8a938f94b4c38b6158fc72be74c67a0a09"
@@ -136,24 +137,36 @@ def main() -> None:
                     torch.mps.empty_cache()
                 waveform = signal.numpy()
                 timed = timed_pieces(records)
+                reason = ""
                 if not timed:
-                    # The chunk falls back to sentence highlighting — but a wrong constant or a drifting
-                    # model would do that to every chunk of every book and leave no trace
+                    # A wrong constant or a drifting model would do this to every chunk of every book,
+                    # so the measurement is named rather than the conclusion claimed
                     frames = sum(sum(record.durations) for record in records)
                     samples = sum(record.samples for record in records)
-                    print(json.dumps({"type": "notice", "message": f"Chunk {index} has no word timings: {frames} frames over {samples} samples is not {SAMPLES_PER_FRAME} per frame"}), flush=True)
-                if timed:
+                    reason = f"its {frames} frames of phonemes do not fit its {samples} samples at {SAMPLES_PER_FRAME} a frame"
+                else:
                     try:
-                        # Aligned on a transliterated copy of the chunk — Cyrillic Књига never equals
-                        # Latin Knjiga by letter — with the original tokens put back before the timings
-                        # are written, so the sync map carries the page's own words.
-                        words = chunk_words(key_text(chunk.split(), latinize), spoken, phonemize_word, timed, sample_rate)
-                        for word, token in zip(words, chunk.split()):
-                            word["text"] = token
+                        # Aligned on the rewritten tokens — the text the voice was given, word for word
+                        # with what it speaks; Cyrillic Књига never equals Latin Knjiga by letter, so on
+                        # a transliterated copy. Their times are folded back onto the page's own tokens,
+                        # so the sync map carries the book's words: aligned on those directly, a word
+                        # the rewrite inserted ("i po" for ½) can pair with a written "i" and take its
+                        # time, and a token the rewrite dropped counts as a word that was not placed.
+                        rewritten = rewrite_tokens(chunk)
+                        aligned = chunk_words(key_text([token for token, _ in rewritten], latinize), spoken, phonemize_word, timed, sample_rate)
+                        if aligned:
+                            words = page_words(chunk.split(), rewritten, aligned)
+                        else:
+                            reason = "too few of its words matched the audio's phonemes"
                     except Exception as exc:  # timings are a bonus; a failure costs them, not the chapter
-                        print(f"word timings failed for chunk {index}: {exc}", file=sys.stderr)
+                        reason = f"aligning its words failed ({type(exc).__name__}: {exc})"
                         words = []
+                if reason:
+                    # On stdout with the other events: the server shows stderr only on a failed run
+                    print(json.dumps({"type": "notice", "message": f"Chunk {index} will be highlighted as a whole, without word timings: {reason}"}), flush=True)
 
+            # Written only when the chunk was spoken here: a chunk resumed from the directory keeps
+            # the words it was given then
             if args.chunks_dir:
                 os.makedirs(args.chunks_dir, exist_ok=True)
                 sf.write(os.path.join(args.chunks_dir, f"chunk-{index:03d}.wav"), waveform, sample_rate)

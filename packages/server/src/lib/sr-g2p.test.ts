@@ -1,12 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { parseFile } from "music-metadata";
 import { describe, expect, it } from "vitest";
 
 import { env } from "../env.ts";
 import { scriptPath } from "./paths.ts";
+import { buildSyncMapFromChunks } from "./sync-map.ts";
 
 const python = `${env.CONDA_ENV_PATH}/python`;
 
@@ -105,44 +107,103 @@ describe.skipIf(!g2pReady)("the vendored Serbian G2P", () => {
 });
 
 describe.skipIf(!weightsPresent)("the Serbian narrator end to end", () => {
-  it("narrates two spoken chunks around a silent one, and times most of their words", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "sr-narrator-"));
-    const input = path.join(dir, "input.txt");
-    const output = path.join(dir, "ch000.wav");
-    const chunksDir = path.join(dir, "chunks");
-    await writeFile(input, "Књига је на столу.\f* * *\fГодине 1943. у Београду је живело око 370.000 становника.", "utf-8");
+  type NarratorEvent = {
+    type: string;
+    total?: number;
+    chunk?: number;
+    totalChunks?: number;
+    audioSeconds?: number;
+    chunks?: number;
+    message?: string;
+  };
+  type TimedWord = { text: string; after: string; startMs: number; endMs: number };
+
+  const rewritten = "Imao je 1½ kg šećera. Било је 25°C у подне.";
+  const passage = "Године 1943. у Београду је живело око 370.000 становника.";
+  // The server's own subprocess environment, the fallback flag included: it can put a line on stderr
+  const narratorEnv = { ...process.env, HF_HUB_OFFLINE: "1", PYTORCH_ENABLE_MPS_FALLBACK: "1" };
+
+  function narrate(input: string, output: string, chunksDir: string): NarratorEvent[] {
     const run = spawnSync(
       python,
       [scriptPath("synthesize_sr_tts.py"), "--input", input, "--output", output, "--voice", "dragana", "--chunks-dir", chunksDir],
-      { encoding: "utf-8", env: { ...process.env, HF_HUB_OFFLINE: "1" } },
+      { encoding: "utf-8", env: narratorEnv },
     );
-    expect(run.status, run.stderr).toBe(0);
     // A successful run's stderr is empty: the two torch load warnings are silenced by message in
     // the script, and anything left on stderr would sit at the top of a real failure's message.
-    expect(run.stderr).toBe("");
+    expect(run.stderr, run.stdout).toBe("");
+    expect(run.status, run.stdout).toBe(0);
     // Only lines that start a JSON object are events; espeak or a library may print otherwise.
-    const events = run.stdout.split("\n").filter((line) => line.startsWith("{"))
-      .map((line) => JSON.parse(line) as { type: string; total?: number });
-    expect(events[0]).toMatchObject({ type: "chunks", total: 3 });
-    expect(events.at(-1)).toMatchObject({ type: "done" });
-    expect(existsSync(output)).toBe(true);
-    // The middle chunk has nothing to say: silence and no words, not a failed chapter
-    expect(JSON.parse(await readFile(path.join(chunksDir, "chunk-002.words.json"), "utf-8"))).toEqual([]);
-    const words = JSON.parse(await readFile(path.join(chunksDir, "chunk-001.words.json"), "utf-8")) as {
-      text: string; startMs: number; endMs: number;
-    }[];
-    expect(words.length).toBeGreaterThan(0);
-    const placed = words.filter((w) => w.endMs > w.startMs);
-    expect(placed.length / words.length).toBeGreaterThanOrEqual(0.85);
-    // Placed is not enough: inside a replace block every written token takes an equal share of one
-    // stretch (phoneme_words.py written_word_spans), which looks placed and times nothing. The
-    // four words of "Књига је на столу." read at real phoneme durations are not four equal quarters.
-    const durations = placed.map((w) => w.endMs - w.startMs);
-    expect(Math.max(...durations)).toBeGreaterThan(Math.min(...durations) * 1.5);
-    // The original Cyrillic token came back into the word — the alignment ran on the
-    // transliterated copy, the timings carry the page's own text.
-    expect(words[0]).toMatchObject({ text: "Књига" });
-    await rm(dir, { recursive: true, force: true });
+    return run.stdout.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line) as NarratorEvent);
+  }
+
+  async function timedWords(chunksDir: string, index: number): Promise<TimedWord[]> {
+    const file = path.join(chunksDir, `chunk-${String(index).padStart(3, "0")}.words.json`);
+    return JSON.parse(await readFile(file, "utf-8")) as TimedWord[];
+  }
+
+  function span(words: TimedWord[], text: string): number {
+    const word = words.find((w) => w.text === text);
+    if (!word) throw new Error(`no word ${text} in ${words.map((w) => w.text).join(" ")}`);
+    return word.endMs - word.startMs;
+  }
+
+  it("narrates rewritten chunks around a silent one, and carries the page's own words", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "sr-narrator-"));
+    try {
+      const input = path.join(dir, "input.txt");
+      const output = path.join(dir, "ch000.wav");
+      const chunksDir = path.join(dir, "chunks");
+      await writeFile(input, `${rewritten}\f* * *\f${passage}`, "utf-8");
+      const events = narrate(input, output, chunksDir);
+
+      // Every event the server reads, in the shape it reads it (tts.ts synthesizeChunkedBackend)
+      expect(events[0]).toEqual({ type: "chunks", total: 3 });
+      const progress = events.filter((e) => e.type === "progress");
+      expect(progress.map((e) => e.chunk)).toEqual([1, 2, 3]);
+      expect(progress.map((e) => e.totalChunks)).toEqual([3, 3, 3]);
+      const seconds = progress.map((e) => e.audioSeconds ?? 0);
+      expect(seconds).toEqual([...seconds].sort((a, b) => a - b));
+      const meta = await parseFile(output, { duration: true });
+      expect(meta.format.sampleRate).toBe(24000);
+      const done = events.at(-1);
+      expect(done?.type).toBe("done");
+      expect(done?.chunks).toBe(3);
+      expect(Math.abs((done?.audioSeconds ?? 0) - (meta.format.duration ?? 0))).toBeLessThan(0.2);
+      // The rewrite is announced, with what it changed
+      const notices = events.filter((e) => e.type === "notice").map((e) => e.message ?? "");
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toContain("Chunk 1 rewritten for the Serbian voice");
+      expect(notices[0]).toContain("½→i po");
+
+      // The middle chunk has nothing to say. It is half a second of silence, not a failed chapter
+      // and not an empty file: buildSyncMapFromChunks refuses a chunk of no length and would leave
+      // the whole chapter without a sync map.
+      const silent = await parseFile(path.join(chunksDir, "chunk-002.wav"), { duration: true });
+      expect(silent.format.sampleRate).toBe(24000);
+      expect(silent.format.duration).toBeCloseTo(0.5, 2);
+      expect(await timedWords(chunksDir, 2)).toEqual([]);
+      const map = await buildSyncMapFromChunks(chunksDir, Math.round((meta.format.duration ?? 0) * 1000));
+      expect(map?.chunks.map((c) => c.text)).toEqual([rewritten, "* * *", passage]);
+
+      // The timings carry the page's own tokens — every one, in order, rebuilding the chunk
+      const first = await timedWords(chunksDir, 1);
+      expect(first.map((w) => w.text + w.after).join("")).toBe(rewritten);
+      expect((await timedWords(chunksDir, 3)).map((w) => w.text + w.after).join("")).toBe(passage);
+      const placed = first.filter((w) => w.endMs > w.startMs);
+      expect(placed.length / first.length).toBeGreaterThanOrEqual(0.85);
+      // Placed is not enough: inside a replace block every written token takes an equal share of one
+      // stretch (phoneme_words.py written_word_spans), which looks placed and times nothing. The
+      // four words of "Књига је на столу." read at real phoneme durations are not four equal quarters.
+      const durations = first.map((w) => w.endMs - w.startMs);
+      expect(Math.max(...durations)).toBeGreaterThan(Math.min(...durations) * 1.5);
+      // A token the rewrite expanded keeps the time of every word made from it: "25°C" is said as
+      // four words and is the longest in its sentence; "1½" is three and outlasts the "kg" after it
+      expect(span(first, "25°C")).toBeGreaterThan(span(first, "подне.") * 2);
+      expect(span(first, "1½")).toBeGreaterThan(span(first, "kg"));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }, 180_000);
 
   it("splits an over-long chunk into pieces whose records and silence line up", async () => {
@@ -174,7 +235,7 @@ print(json.dumps({
     "silenceOk": silence,
 }))
 `;
-    const run = spawnSync(python, ["-c", program], { encoding: "utf-8", env: { ...process.env, HF_HUB_OFFLINE: "1" } });
+    const run = spawnSync(python, ["-c", program], { encoding: "utf-8", env: narratorEnv });
     expect(run.status, run.stderr).toBe(0);
     const r = JSON.parse(run.stdout) as { pieces: number; records: number; lenOk: boolean; startsOk: boolean; silenceOk: boolean };
     expect(r.records).toBe(r.pieces);
@@ -182,5 +243,49 @@ print(json.dumps({
     expect(r.lenOk).toBe(true);
     expect(r.startsOk).toBe(true);
     expect(r.silenceOk).toBe(true);
+  }, 300_000);
+
+  it("reads a chunk longer than one piece through the script, and resumes from its chunk files", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "sr-narrator-long-"));
+    try {
+      // Longer than the model's context, so the script's own loop renders it as several pieces
+      const long = "Књига је написана у Београду, у Новом Саду и у Нишу. ".repeat(9).trim();
+      const input = path.join(dir, "input.txt");
+      const output = path.join(dir, "ch000.wav");
+      const chunksDir = path.join(dir, "chunks");
+      await writeFile(input, long, "utf-8");
+
+      const count = spawnSync(python, ["-c", `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(scriptPath(""))})
+from synthesize_sr_tts import select_device, weight_dir
+from sr_styletts2.serbian_tts import SerbianTTS
+tts = SerbianTTS(model_dir=${JSON.stringify(scriptPath("sr_styletts2"))}, device=select_device(), weights_dir=weight_dir(True))
+print(json.dumps(len(tts.phonemize(${JSON.stringify(long)}))))
+`], { encoding: "utf-8", env: narratorEnv });
+      expect(count.status, count.stderr).toBe(0);
+      expect(Number(count.stdout.trim())).toBeGreaterThanOrEqual(2);
+
+      const first = narrate(input, output, chunksDir);
+      expect(first[0]).toEqual({ type: "chunks", total: 1 });
+      expect(first.at(-1)?.type).toBe("done");
+      expect(existsSync(`${output}.partial`)).toBe(false);
+      const bytes = await readFile(output);
+      const words = await timedWords(chunksDir, 1);
+      expect(words.map((w) => w.text + w.after).join("")).toBe(long);
+      expect(words.filter((w) => w.endMs > w.startMs).length / words.length).toBeGreaterThanOrEqual(0.85);
+      const chunkFile = path.join(chunksDir, "chunk-001.wav");
+      const written = (await stat(chunkFile)).mtimeMs;
+
+      // Again on the same chunk files: nothing is rendered a second time — the chunk's file keeps
+      // its writing time — and the chapter comes out byte for byte
+      const second = narrate(input, output, chunksDir);
+      expect(second.filter((e) => e.type === "progress")).toHaveLength(1);
+      expect((await stat(chunkFile)).mtimeMs).toBe(written);
+      expect(await readFile(output)).toEqual(bytes);
+      expect(existsSync(`${output}.partial`)).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }, 300_000);
 });
