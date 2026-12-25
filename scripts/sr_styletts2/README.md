@@ -34,3 +34,46 @@ Local changes (each marked `# Vendored change:` in the file):
 Written for Libratory, not upstream: `text_guard.py` (the protective layer in front of the
 phonemiser), `timings.py` (per-phoneme durations to word-timing positions), `measure_placement.py`
 (development measurement, never imported by product code).
+
+## Placement measurement (2026-12-25, MPS on an Apple M5; main .venv: torch 2.13.0,
+transformers 4.57.6, numpy 1.26.4 — from the header line the script prints)
+
+Over the audition passages, every chunk spoken the way `synthesize_sr_tts.py` speaks it. The two
+Wikisource pieces are stripped of their page furniture by `measure_placement.py` — templates,
+links, `<center>` blocks whole — but they do not go through `lib/normalizer.ts`, so the text is an
+approximation of what the server would hand the voice:
+
+| Passage | Chunks | Chunks with word timings | Words placed | Share | Matched share | Realtime |
+| --- | --- | --- | --- | --- | --- | --- |
+| hr-latn | 14 | 14 | 208/208 | 1.0 | 1.0 | 10.9 |
+| sr-cyrl | 14 | 14 | 256/256 | 1.0 | 1.0 | 11.5 |
+| sr-latn | 14 | 14 | 256/256 | 1.0 | 1.0 | 8.8 |
+| sr-stradija | 330 | 329 | 4518/4520 | 0.9996 | 1.0 | 11.4 |
+| sr-vodja | 248 | 248 | 3780/3780 | 1.0 | 1.0 | 12.8 |
+| stress-hr-latn | 6 | 6 | 74/74 | 1.0 | 0.811 | 12.6 |
+| stress-sr-cyrl | 5 | 5 | 74/74 | 1.0 | 0.811 | 12.2 |
+| stress-sr-latn | 5 | 5 | 74/74 | 1.0 | 0.811 | 9.7 |
+
+The `hr` rows are Croatian text through the Serbian voice — recorded for the record, not a
+pass/fail. A word is a token with a letter or a digit in it. Words placed and Share count the
+page's own tokens, after `page_words` folded the rewritten tokens' times back onto them. Matched
+share is taken over the *rewritten* tokens — the text the voice was given — and is the part of
+them an equal opcode really matched; the difference is the evenly-shared stretches a replace block
+hands out (a number the voice says in several words). One chunk of the whole run lost its word
+timings — sr-stradija chunk 117, `— А ти?`: in context the voice reduces the conjunction to `ɐ`,
+while the word phonemised alone is `ˈa`, so that word matched none of the audio's phonemes and the
+share of its sounds found in the audio fell to 0.667 against the 0.7 floor `chunk_words` applies
+(a different quantity from the table's matched share). It is the run's two unplaced words, and the
+narrator announces such a chunk and highlights it as a whole.
+
+Realtime is audio seconds over the time of the whole loop — the guard, the phonemiser, the
+renderer, the per-chunk `empty_cache` the narrator makes on MPS and the word alignment, plus this
+script's own diagnostic passes, which phonemise every spoken word once more — with the model
+already loaded and without the narrator's quarter-second pause between chunks, so it reads a
+little lower than the narrator alone. It follows how full the chunks are, not how long the passage
+is: a chunk costs 0.6–0.8 s whatever it holds (0.6–1.0 s in the second run, with the desktop in
+use) and carries 7.3–9.9 s of audio. The two dialogue-heavy stories ran at 11.4x and 12.8x here;
+an earlier run of the same chain, before the stripping was corrected, gave 10.2x and 11.0x for them
+and 9.0x–14.3x across all eight — the factor moves by a point or two with whatever else the
+machine is doing. No other work ran on the GPU during either measurement; the first passage of a
+run carries the model's warm-up.
