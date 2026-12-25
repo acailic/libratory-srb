@@ -798,7 +798,7 @@ export function createMcpServer(profileId: string, { origin }: { origin?: string
     "list_voices",
     {
       description:
-        "Every narrator voice this installation can use, with the language each reads: local engines (Kokoro, Pocket TTS, loudkit once downloaded, the Bulgarian narrators — BgTTS-38M, Piper, MMS — the Serbian StyleTTS2 narrators once downloaded, installed macOS voices) " +
+        "Every narrator voice this installation can use, with the language each reads: local engines (Kokoro, Pocket TTS, loudkit once downloaded, the Bulgarian narrators — BgTTS-38M, Piper, MMS — the Serbian StyleTTS2 narrators, which need their bundle: the app's voice picker downloads it, or start_download {kind: \"bundle\", id: \"serbian\"}, installed macOS voices) " +
         "and whether its recordings carry word timing (wordTiming: true — words light up as read, and two-language reading links words; false means sentence level: Kokoro's Mandarin voices, Pocket, MMS and macOS voices; Kokoro's other languages, Piper, BgTTS, loudkit and the Serbian StyleTTS2 narrators time words). " +
         "and cloud ones behind a configured key (Cartesia, ElevenLabs — metered). Filter by language code to find a voice for a book; " +
         "with a language filter, native: false marks a voice that reads it in another language's accent (every ElevenLabs voice is listed under every language its model reads) — prefer native ones.",
