@@ -139,8 +139,12 @@ describe("the Serbian narrator's revision", () => {
     // Python environment and runs wherever the suite does.
     const narrator = readFileSync(scriptPath("synthesize_sr_tts.py"), "utf-8");
     expect(narrator).toMatch(/^from models import .*\bSR_REPO\b.*\bSR_REVISION\b/m);
-    // Annotated (`SR_REPO: str = …`) and chained (`SR_REPO = SR_REVISION = …`) both define it too
-    expect(narrator).not.toMatch(/^\s*SR_(REPO|REVISION)\b[^=\n]*=/m);
+    // Annotated (`SR_REPO: str = …`), chained (`SR_REPO = SR_REVISION = …`) and tupled all define
+    // it too; a comparison that starts a line does not
+    expect(narrator).not.toMatch(/^\s*SR_(REPO|REVISION)\b(?![^=\n]*[=<>!]=)[^=\n]*=/m);
+    // Nor is another module's name imported under either of them — on any line but a comment, so
+    // prose that mentions the name is left alone
+    expect(narrator).not.toMatch(/^[^#\n]*\bas\s+SR_(REPO|REVISION)\b/m);
   });
 });
 
