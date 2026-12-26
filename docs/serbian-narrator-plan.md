@@ -2880,6 +2880,14 @@ narrator's failure line names the chunk — `Error: Chunk 3: the Serbian voice c
 sentence 1 of 2: …; the chunk was rewritten: ½→pola` — pinned once through the script. The
 code below carries all of it.
 
+**The review of those fixes, 2026-12-25 — one nit fell in this task.** The case that pins "the
+narrator defines neither constant" read `SR_REPO =` at the start of a line, so an annotated
+assignment — `SR_REPO: str = "someone/else"` — passed it. It takes any assignment to either name
+now: with the narrator so mutated the case goes red, and the earlier pattern stayed green. The
+review of that closure found two more edges: a comparison that starts a line (`SR_REPO == other`)
+was taken for a definition, and an import under the name (`from x import y as SR_REPO`) was not
+looked for at all. Neither passes now — the first stays green, the second goes red.
+
 **Files:**
 - Create: `scripts/synthesize_sr_tts.py`
 - Modify (test): `packages/server/src/lib/sr-g2p.test.ts` — the four weights-gated end-to-end cases and the case tying the voice names
@@ -2969,7 +2977,12 @@ describe("the Serbian narrator's revision", () => {
     // Python environment and runs wherever the suite does.
     const narrator = readFileSync(scriptPath("synthesize_sr_tts.py"), "utf-8");
     expect(narrator).toMatch(/^from models import .*\bSR_REPO\b.*\bSR_REVISION\b/m);
-    expect(narrator).not.toMatch(/^\s*SR_(REPO|REVISION)\s*=/m);
+    // Annotated (`SR_REPO: str = …`), chained (`SR_REPO = SR_REVISION = …`) and tupled all define
+    // it too; a comparison that starts a line does not
+    expect(narrator).not.toMatch(/^\s*SR_(REPO|REVISION)\b(?![^=\n]*[=<>!]=)[^=\n]*=/m);
+    // Nor is another module's name imported under either of them — on any line but a comment, so
+    // prose that mentions the name is left alone
+    expect(narrator).not.toMatch(/^[^#\n]*\bas\s+SR_(REPO|REVISION)\b/m);
   });
 });
 ```
@@ -4813,6 +4826,10 @@ Change 5 — in the **ocrTextLayer** job's paragraph, the sentence beginning "Th
 ```markdown
 Serbian is the exception: a book set to `sr` gets the pack of the page's script — `srp` or `srp_latn` — through the same OSD sample, because a Serbian book prints in either.
 ```
+
+*Superseded:* that sentence is the brief's. The paragraph as it stands is in `AGENTS.md`, and
+`docs/serbian-croatian-languages-plan.md` (Task 5, A1, and its reviews) says how the script is
+sampled and decided now.
 
 - [ ] **Step 11: Repo checks**
 

@@ -22,6 +22,162 @@ React 19 + Vite). Vitest in both packages. The web package imports server `lib/`
 landed), Part 2 (Croatian with Lana) and Part 3 (languages of
 the app).
 
+## As executed and reviewed (2026-12-24 and 2026-12-25)
+
+This document is the brief as it was approved. The code in it is the brief's: where it and the tree
+disagree, the tree is right, and this section says what moved. Every finding of every review is
+closed in the code and named here with where. The whole-feature review and the fix wave that
+answered it are recorded in `docs/review-2026-12-25-serbian-croatian.md`.
+
+**The first review — 2026-12-24, after two fix passes (Needs fixes: one Important, six Minor).**
+
+- **The original's synced EPUB claimed English** for a book whose language `languageCode` reads as
+  `und`. The export's language is resolved once in the worker now — from the book's language and,
+  where that is unset or unreadable, from the chapters' text, the reading the text exports make —
+  and the one tag goes to the EPUB and to its reading layer (`workers/assemble-document.ts`,
+  `lib/p2af.ts`; the final review's A6 finished it, below).
+- The Extract modal's pack rows are direct children of the block that spaces them; no wrapper.
+- `start_download`, asked for by ISO code, downloads only the packs still missing and answers the
+  one shape every other call answers (`lib/mcp-server.ts`).
+- `packages/server/src/scripts/capture-ocr-fixture.ts` says what `--script` does and refuses any
+  value but `Cyrillic` and `Latin`.
+- `languageCode` and every table lookup in `tesseract-languages.ts` are own-key lookups
+  (`Object.hasOwn`).
+- The Bulgarian arm of the letters guess is pinned: a Macedonian passage quoting a Bulgarian word
+  stays `mk` (`document-html.test.ts`).
+- A double blank line left in `readaloud-epub.ts`.
+
+**The final review of the whole feature — 2026-12-25 (app half: Needs fixes — one Important, ten
+Minor, five nits).**
+
+- **Task 2 — A5.** `previewLanguageFor` accepts the keys of both sentence tables, so an ElevenLabs
+  voice previews in Serbian and Croatian — and in Polish, Dutch, Swedish and Danish, which the same
+  line had excluded. The brief's case "keeps the sentences added later out of the cache key" rested
+  on a false premise: the preview file's name already carries the language (`previewFileBase`). It
+  is now "previews an ElevenLabs voice in the languages whose sentences were added later, and no
+  other engine there", and the lookup is an own-key one.
+- **Task 4 — A6.** A book with no language set exported its text as what the letters guess said and
+  its synced EPUB as `en`; the with-pages bilingual export passed the raw `books.language` where its
+  sibling inferred. The worker resolves the tag once for every export — the original lane from the
+  chapters' text, a variant lane from its key — and hands the same tag to the builder and the
+  layer; `buildP2afLayer` and `buildVariantP2afLayer` take it, and `laneKindOf` is gone (the
+  candidates query selects `kind`). The finding's other premise did not reproduce: `p2af.ts` already
+  fed a rewrite the book's language, not the preset id — the case stays as a pin. The review of
+  these fixes found two export paths still carrying two answers: a text EPUB and a bilingual EPUB
+  without pages said what the letters guessed in the package and `und` in the reader layer beside
+  it, and a reader importing the file gave the book that. `buildTextP2afLayer` takes the resolved
+  tag now, and `buildBilingualExportLayer` resolves it once for the package and the layer; the
+  text EPUB is pinned through the worker, the page layer's tag at the unit.
+- **Task 4 — A10.** No server test turned the names "Serbian" and "Croatian" into codes;
+  `document-html.test.ts` does now, with a `custom-<slug>` case that can tell the book's language
+  from the lane's key, and `language-code.test.ts` is four cases that each pin something the others
+  do not.
+- **Task 5 — A1 (Important).** A Serbian file whose script OSD could not read fell to the
+  language's first pack — Cyrillic for a Latin file — or was refused the Latin pack that was
+  installed; the paid path sampled one of the model's compact JPEGs. Both engines sample the same
+  way now (`samplePageScript` in `ocr-tesseract.ts`: page 5, page 20 and the middle page, rendered
+  at 300 dpi), and `sampleBookScript` in the same file decides how a language is asked. A language
+  read with one pack, and no language at all, is answered by the first page OSD answers. A language
+  written in two scripts is asked of every candidate and goes by the script most pages read in;
+  where the pages that read split evenly, the script on the later page wins, since page 5 is the
+  front-matter candidate — so a Cyrillic book with a Latin abstract on page 5 reads Cyrillic, in a
+  file with two candidates as in one with three. A page printed in a script the language has no
+  pack for counts for nothing, and wherever a page read in another script the tally is logged, each
+  page that lost with its own script and a tie said as one. When no page reads in one of the
+  language's scripts the decision is `packsForUnknownScript` in `tesseract-languages.ts`: exactly
+  one pack installed stands in by name and the log says so; both installed are tried against the
+  last page sampled (in a long book its middle), the larger share of confident words wins and both
+  shares are logged; neither fails naming both. The Tesseract engine stops the run there and the
+  paid path logs and goes on without positions, as each did before. `tesseractLanguageForScript` is unchanged and its cases below still hold; only
+  the fixture capture calls it with a script given explicitly. **The engine code in this task below
+  is the brief's and is superseded by this.**
+- **Task 5 — A2, A3, A4.** The OCR try page preselects the pack of the page's own script for a
+  language written in two scripts (`preselectOcrPack` in `OcrTryPage.tsx`); `srp_latn` sits in the
+  Latin list of `PACKS_BY_SCRIPT`, so a Latin page with no language set can suggest it; the Extract
+  modal's note is decided by whether the language follows the script, not by how many packs have
+  loaded, and says the script is read "from a few of its pages" (`languageOcrNote`).
+- **Outside a task — A9.** `lib/normalizer.ts` rejoins a hyphenated line break in every script:
+  `\w` is ASCII-only, so neither a Cyrillic letter nor `č ć š ž đ` matched, and pipeline step 2's
+  promise in `AGENTS.md` did not hold for them. The rule takes Unicode letters and digits on both
+  sides now, the hyphen attached to the letter before it and spaces or tabs allowed after it
+  around one line end — a dash that ended a line stays, and a paragraph break keeps its paragraphs.
+- **Outside a task — A7.** `AGENTS.md`'s paragraph 0d described an Apple-Vision reader on the paid
+  OCR path; at the fork's base the code already ran Tesseract alone, and Vision runs in the fixture
+  capture only. The paragraph says what the code does.
+- **Outside a task — A8, A11.** The archived spec's preface counts the disagreements with the code
+  and names this plan for Part 3; `language-code.ts` is in `AGENTS.md`'s listing of `lib/`; the
+  README's Croatian row says "1, macOS only"; `docs/tts-licensing.md` no longer says "we".
+
+**The review of those fixes — 2026-12-25 (Approved with comments: three Minor, five nits).**
+
+- **M1 — the sampler's example was the wrong page, and the common case was undecided.** English is
+  printed in Latin, a script Serbian reads, so "an abstract in English" was no example of a page
+  that should not end the search; and because the sampler stopped at the first page reading in one
+  of the language's scripts, a Cyrillic book with a Latin abstract on page 5 was read as Latin —
+  whichever script came first won. For a language whose pack follows the page's script every
+  candidate is asked now and the script most pages read in decides (`samplePageScript` with its
+  `accept`, `mostReadScript`, and `sampleBookScript` handing it the language, in
+  `ocr-tesseract.ts`; both engines go through `sampleBookScript`). A page in a script the language
+  has no pack for counts for nothing, and `chooseScriptPack` logs the tally whenever a page read in
+  another script (`Cyrillic script on 2 of the 3 pages that read — page 5 read Latin — reading it as
+  Serbian`). RED: `expected { script: 'Latin', page: 5 … } to deeply equal { script: 'Cyrillic',
+  page: 20 … }`; six sampler cases and two more through `sampleBookScript`. An even split first
+  went to the earlier page; the fourth review, below, moved it to the later one.
+- **M2 — three wirings had no test.** That `sampleBookScript` asks a two-script language for its
+  own scripts is its own case now; that the no-pages bilingual export renders its package from the
+  builder's one tag and attaches the builder's layer is pinned through the worker
+  (`prepare-bilingual.test.ts`, "gives a bilingual EPUB without pages one tag", the Vivliostyle
+  build replaced by `test/minimal-epub.ts`). The with-pages wiring is left unpinned with reason: it
+  needs pages, a prepared pairing and timed recordings together, and its mechanism —
+  `buildP2afLayer`'s `options.language` — is pinned at the unit.
+- **M3 — a rewrite lane of a book with no language claimed English.** The lane answered from the
+  book's language alone, and with none set the builder said `en` over Serbian. Where the book says
+  nothing the lane's own text answers now, as the original's does (`assembleReadaloud`). RED through
+  the worker: `expected 'en' to be 'sr'`.
+- **N1** — `ocr-llm.test.ts`'s header called the Serbian cases the first in the file to run the real
+  pdftoppm; the cases there that run the engine already do, and tesseract is what they add. **N2** —
+  the trial page's comment
+  called it the book's middle; it is the last page asked, which is a long book's middle. **N3** — the
+  narrator's revision pin (`docs/serbian-narrator-plan.md`, Task 6). **N4** — the Vivliostyle
+  stand-in in `assemble-document.test.ts` listed one manifest item for every chapter and kept the
+  chapters outside the package directory, where no reader looks; `test/minimal-epub.ts` builds one
+  file, one item and one spine entry per chapter under `OEBPS/`, and a case pins that shape through
+  a real export (with the chapters moved out of the package it goes red). **N5** — this section said
+  the first page OSD answers for Serbian; the A1 bullet above says what does.
+- **Found while closing N4, not by the review.** `assemble-document.test.ts` stubbed `env.DATA_DIR`
+  and expected its exports under the case's directory; `lib/paths.ts` reads `DATA_DIR` once when it
+  loads — before a test file's stub exists, since the schema loads it — so every run left its
+  exports under the checkout's `packages/server/data/output/`. Both worker test files remove what
+  they write there now.
+
+**The fourth review — 2026-12-25, of the third's closure (Approved with comments: four Minor, six
+nits; its report is `docs/reviews/2026-12-25-serbian-croatian-followups-review.md`).**
+
+- **An even split was decided for page 5**, the front-matter candidate: Latin on page 5 against
+  Cyrillic on page 20 read Latin — the very case M1 was raised for — in every file with two
+  candidates and in every three-candidate file where one page gave OSD nothing. The script first
+  read on the later page wins a tie now (`mostReadScript`), so such a file reads its body. RED:
+  `expected { script: 'Latin', page: 5 … } to match object { script: 'Cyrillic', page: 20 … }`.
+- **The tally gave every lost page the first one's script.** Each is named with its own now — `page
+  5 read Latin, page 20 read Han` — and where the language's own scripts tied the line says so:
+  `— the later page deciding —`. The comment calling it a book that "reads in both" was narrower
+  than the branch, which runs whenever a page lost.
+- **"Every case in this file" was not true** of `ocr-llm.test.ts`: only the cases that run the
+  engine render a page. The header and this section's N1 say so.
+- **The log line quoted above named a pack the code never prints** ("Serbian Cyrillic"); it prints
+  the manifest's name, `Serbian`. Corrected, and "when the pages read in both" became "whenever a
+  page read in another script".
+- **Nits.** The shape case's pattern asked for a closing bracket macOS's `unzip` prints and another
+  build may not; it asks for the word now. "Six sampler cases, two of them through" read as six in
+  all; there are eight. The narrator's revision pin took a line-initial comparison for a definition
+  and could not see an import under the name (`docs/serbian-narrator-plan.md`, Task 6). The
+  worker's comment said the text exports read an unset language the same way; that holds where the
+  book's language is unset, and a language set to a name no tag can read is the one difference —
+  recorded, not changed. The stand-in's chapters are the HTML the worker hands Vivliostyle, so its
+  comment claims a well-formed package, not well-formed chapters. The rewrite-lane case gives the
+  original an English text, so its answer of `sr` can have come from the lane's text alone (with the
+  worker made to read the original's text it fails: `expected 'en' to be 'sr'`).
+
 ## Global Constraints (bind every task)
 
 - Branch `feat/serbian-croatian-narrator`. **Do not commit, stash, reset, checkout, rebase or
