@@ -9,10 +9,21 @@ import { ModelPicker } from "./ModelPicker.tsx";
 import { Button } from "./Button.tsx";
 import { DEFAULT_OCR_ENGINE, type OcrEngine } from "../lib/ocr.ts";
 import { packsForBookLanguage, useOcrLanguages } from "../lib/use-ocr-languages.ts";
+import { languageFollowsScript } from "../../../server/src/lib/tesseract-languages.ts";
 import { OcrEngineChoice } from "./OcrEngineChoice.tsx";
 import { OcrLanguagePackRow } from "./OcrLanguagePackRow.tsx";
 
 export type ExtractScope = "selected" | "book" | "chapters";
+
+// The note under the engine choice for a book whose language is set. Whether the language is read
+// in two scripts is a fact about the language, not about which packs happen to be installed, so
+// the caller answers it from languageFollowsScript and the note never changes as the pack list
+// loads. A few pages per file are sampled for that script — never every page.
+export function languageOcrNote(followsScript: boolean, label: string): string {
+  return followsScript
+    ? `Read as ${label}, the book's language, in the script OSD reads from a few of its pages.`
+    : `Read as ${label}, the book's language.`;
+}
 
 // Three toolbar buttons that each destroyed different work read as three equal options. As one
 // choice with its consequence spelled out, the destructive one is obvious before you press it.
@@ -184,9 +195,7 @@ export function ExtractModal({
                   : "The pages are pictures. Extraction reads them first, with the engine below, into a copy kept beside the original."}
               note={usingTesseract
                 ? suggestion.isLoading ? "Looking at a page for its alphabet…"
-                  : language ? packs.length > 1
-                    ? `Read as ${languageLabel(language)}, the book's language, in the script on each page.`
-                    : `Read as ${languageLabel(language)}, the book's language.`
+                  : language ? languageOcrNote(languageFollowsScript(language), languageLabel(language))
                   : suggestion.data?.script && suggestedPack ? `${suggestion.data.script} letters on page ${suggestion.data.page} — read as ${suggestedPack.name} unless the language below says otherwise.`
                   : "Read as English unless the language below says otherwise."
                 : undefined}

@@ -3,30 +3,24 @@ import { describe, expect, it } from "vitest";
 import { languageCode } from "./language-code.ts";
 
 describe("languageCode", () => {
-  it("passes an ISO code through, which is what the book row holds now", () => {
+  it("passes an ISO code through, script and region subtags and all, which is what the book row holds now", () => {
     expect(languageCode("en")).toBe("en");
     expect(languageCode("bg")).toBe("bg");
+    expect(languageCode("sr-Latn")).toBe("sr-latn");
     expect(languageCode("pt-BR")).toBe("pt-br");
   });
 
-  it("still translates the names older rows were written with", () => {
+  it("still translates the names older rows were written with, Serbian and Croatian among them", () => {
     expect(languageCode("Bulgarian")).toBe("bg");
+    expect(languageCode("Serbian")).toBe("sr");
+    expect(languageCode("Croatian")).toBe("hr");
   });
 
-  it("says nothing rather than guessing at something that is not a language", () => {
+  it("answers en for nothing set and und for something that is not a language", () => {
+    expect(languageCode(null)).toBe("en");
+    expect(languageCode("")).toBe("en");
     expect(languageCode("gibberish text")).toBe("und");
-  });
-
-  it("maps known names, defaults original to en and unknown to und", () => {
-    expect(languageCode("Bulgarian")).toBe("bg");
-    expect(languageCode(null)).toBe("en");
     expect(languageCode("Klingon")).toBe("und");
-  });
-
-  // The read-along builder's contract rests on these two: null is en, an unreadable name is und
-  it("answers und for the export's unreadable name and en for nothing set", () => {
-    expect(languageCode("no such language")).toBe("und");
-    expect(languageCode(null)).toBe("en");
   });
 
   it("does not read an inherited name as a language", () => {

@@ -57,8 +57,9 @@ describe("speed ranges", () => {
 describe("the Serbian StyleTTS2 narrators", () => {
   it("are filed under Serbian and answer for their prefix", () => {
     expect(languageOfStaticVoice("sr-styletts2:dragana")).toBe("sr");
-    expect(speedRangeFor("sr-styletts2:dragana")).toEqual({ min: 0.5, max: 2 });
-    // The range is the fallback's too, so the row is pinned by what only it says
+    // The prefix row carries no speed-range override (the engine takes no speed), so every
+    // assertion through speedRangeFor is the fallback by construction and pins nothing — the
+    // row itself is pinned here, by what only it says
     expect(engineForVoiceId("sr-styletts2:dragana")).toBe("narrators");
   });
 });

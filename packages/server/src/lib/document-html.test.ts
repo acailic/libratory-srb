@@ -243,11 +243,14 @@ describe("exportLanguage", () => {
   it("names a translation's language from a key that is the language's name, or already a code", () => {
     expect(exportLanguage({ kind: "translation", key: "German" }, "bg")).toBe("de");
     expect(exportLanguage({ kind: "translation", key: "Chinese (Simplified)" }, "bg")).toBe("zh-Hans");
+    expect(exportLanguage({ kind: "translation", key: "Serbian" }, "bg")).toBe("sr");
+    expect(exportLanguage({ kind: "translation", key: "Croatian" }, "sr")).toBe("hr");
     expect(exportLanguage({ kind: "translation", key: "hr" }, "sr")).toBe("hr");
   });
 
   it("takes the book's language for a rewrite, whose key is a preset and not a language", () => {
     expect(exportLanguage({ kind: "transform", key: "eli5" }, "sr")).toBe("sr");
+    expect(exportLanguage({ kind: "transform", key: "custom-za-decu" }, "hr")).toBe("hr");
     expect(exportLanguage({ kind: "transform", key: "custom-za-decu" }, null)).toBeNull();
   });
 

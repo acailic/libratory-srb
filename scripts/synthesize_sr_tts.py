@@ -31,14 +31,15 @@ warnings.filterwarnings("ignore", message=r"dropout option adds dropout after al
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from chunk_io import load_existing_chunk, read_chunks, write_chunk_manifest, write_chunk_words  # noqa: E402
+# The repo and revision are models.py's alone — the bundle status and this narrator must name the
+# same snapshot, or a status of "installed" could sit over a narrator that fails offline
+from models import SR_REPO, SR_REVISION  # noqa: E402
 from phoneme_words import chunk_words  # noqa: E402
 from sr_styletts2.prepare_serbian_tts_g2p import latinize  # noqa: E402
 from sr_styletts2.serbian_tts import SerbianTTS, VOICES  # noqa: E402
-from sr_styletts2.text_guard import rewrite_tokens, speakable  # noqa: E402
+from sr_styletts2.text_guard import Unspeakable, rewrite_tokens, speakable  # noqa: E402
 from sr_styletts2.timings import SAMPLES_PER_FRAME, key_text, page_words, timed_pieces, to_ipa  # noqa: E402
 
-SR_REPO = "adlinga/styletts2-76m-serbian"
-SR_REVISION = "5b451e8a938f94b4c38b6158fc72be74c67a0a09"
 PAUSE_MS = 250
 BREAK_MS = 500  # a chunk with nothing to say — a scene break — is this much silence
 SEED = 0
@@ -121,7 +122,11 @@ def main() -> None:
         if waveform is None:
             # One seed per chunk: a resumed run reads the same chapter the first one did
             torch.manual_seed(SEED + index)
-            pieces, spoken, rewritten = speakable(chunk, read)
+            try:
+                pieces, spoken, rewritten = speakable(chunk, read)
+            except Unspeakable as exc:
+                # The job's error must say which chunk of the chapter failed
+                raise RuntimeError(f"Chunk {index}: {exc}") from exc
             if rewritten:
                 print(json.dumps({"type": "notice", "message": f"Chunk {index} rewritten for the Serbian voice: {rewritten}"}), flush=True)
             words = []

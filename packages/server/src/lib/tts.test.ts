@@ -154,7 +154,7 @@ describe("getPreviewTextForVoice", () => {
     expect(await getPreviewTextForVoice("pocket:alba")).toMatch(/quick brown fox/i);
   });
 
-  it("gives Serbian and Croatian their own sentence when one is asked for", async () => {
+  it("gives Serbian and Croatian their own passage when one is asked for", async () => {
     expect(await getPreviewTextForVoice("kokoro:af_heart", "sr")).toMatch(/тихом пролећном јутру/);
     expect(await getPreviewTextForVoice("kokoro:af_heart", "hr")).toMatch(/tihom proljetnom jutru/i);
   });
@@ -209,13 +209,16 @@ describe("previewLanguageFor", () => {
   it("previews an ElevenLabs voice in the language it is listed under, and nothing else in another", () => {
     expect(previewLanguageFor("elevenlabs:JBFqnCBsd6RMkjVDRZzb", "bg")).toBe("bg");
     expect(previewLanguageFor("elevenlabs:JBFqnCBsd6RMkjVDRZzb", "xx")).toBeNull();
+    expect(previewLanguageFor("elevenlabs:JBFqnCBsd6RMkjVDRZzb", "constructor")).toBeNull(); // an inherited property is not a language
     expect(previewLanguageFor("kokoro:af_heart", "bg")).toBeNull();
     expect(previewFileBase("elevenlabs:abc", "bg")).not.toBe(previewFileBase("elevenlabs:abc"));
   });
 
-  it("keeps the sentences added later out of the cache key, so no cached preview is thrown away", () => {
-    expect(previewLanguageFor("elevenlabs:JBFqnCBsd6RMkjVDRZzb", "sr")).toBeNull();
-    expect(previewLanguageFor("elevenlabs:JBFqnCBsd6RMkjVDRZzb", "hr")).toBeNull();
+  it("previews an ElevenLabs voice in the languages whose sentences were added later, and no other engine there", () => {
+    expect(previewLanguageFor("elevenlabs:JBFqnCBsd6RMkjVDRZzb", "sr")).toBe("sr");
+    expect(previewLanguageFor("elevenlabs:JBFqnCBsd6RMkjVDRZzb", "hr")).toBe("hr");
+    expect(previewLanguageFor("elevenlabs:JBFqnCBsd6RMkjVDRZzb", "pl")).toBe("pl");
+    expect(previewLanguageFor("kokoro:af_heart", "sr")).toBeNull();
   });
 
   it("says one Bulgarian sentence for a foreign ElevenLabs preview", async () => {

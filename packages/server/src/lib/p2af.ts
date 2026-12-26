@@ -42,14 +42,16 @@ export async function buildP2afLayer(
   cover: string | null,
   translationKeys: string[] = [],
   // The explicit bilingual export's choices: which chapters carry their pairing even without a
-  // narration of their own, and whether the translation's audio rides along (it does by default)
-  options: { targetAudio?: boolean; chapters?: Set<string> } = {},
+  // narration of their own, whether the translation's audio rides along (it does by default), and
+  // the language the export resolved to — the EPUB's package and this layer must say the same thing.
+  options: { targetAudio?: boolean; chapters?: Set<string>; language?: string | null } = {},
 ): Promise<P2afLayer | null> {
   const manifest = await buildManifest(book);
   // A book with no PDF has no pages to lose, and its layer is cues over text. One that has a PDF
   // and still no pages is geometry that failed to build, and that layer would promise print.
   if (manifest.pages.length === 0 && manifest.sources.length > 0) return null;
   manifest.book.cover = cover;
+  if (options.language !== undefined) manifest.book.language = languageCode(options.language);
 
   const sources = await listMarkerSources(book);
   manifest.sources = manifest.sources.map((source, index) => ({ ...source, url: sourcePath(index) }));
@@ -116,12 +118,14 @@ export async function buildP2afLayer(
 
 // A variant's layer: its narration over its own text, with no pages or sources, because the print
 // holds the original's words and not these. Without it the reader imported the export as a plain
-// EPUB — text and no voice — although every chapter's audio was in the file.
+// EPUB — text and no voice — although every chapter's audio was in the file. The worker resolves
+// the export's language and passes it, so the layer and the EPUB package cannot disagree.
 export async function buildVariantP2afLayer(
   book: Book,
   key: string,
   exported: Map<string, ExportedChapter>,
   cover: string | null,
+  language?: string | null,
 ): Promise<P2afLayer | null> {
   const rows = await db
     .select({ chapter: chapters, variant: chapterVariants })
@@ -138,7 +142,7 @@ export async function buildVariantP2afLayer(
       id: book.id,
       title: book.title,
       author: book.author,
-      language: languageCode(translation ? key : book.language),
+      language: languageCode(language !== undefined ? language : translation ? key : book.language),
       medianBodyPt: null,
       cover,
     },
@@ -187,10 +191,13 @@ export async function buildTextP2afLayer(
   book: Book,
   exported: { id: string; index: number; title: string; text: string }[],
   translationKeys: string[] = [],
+  // The language the export resolved to: the EPUB's package and this layer must say the same
+  // thing. Given none, the book's own — "und" where it has none.
+  language?: string | null,
 ): Promise<P2afLayer> {
   const layer: P2afLayer = {
     manifest: { format: READER_FORMAT,
-      book: { id: book.id, title: book.title, author: book.author, language: languageCode(book.language ?? "und"), medianBodyPt: null, cover: null },
+      book: { id: book.id, title: book.title, author: book.author, language: languageCode(language !== undefined ? language : book.language ?? "und"), medianBodyPt: null, cover: null },
       sources: [], pages: [], chapters: [] },
     cues: [], texts: [], sources: [], bilingual: [],
   };

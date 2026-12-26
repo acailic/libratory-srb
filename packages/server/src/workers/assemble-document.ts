@@ -160,7 +160,8 @@ export async function assembleDocument(
         const { documents: chapterDocs } = renderChapterDocuments(docChapters, writtenIn);
         await buildChapterEpub(workDir, { title: book.title, language: writtenIn, documents: chapterDocs }, outputPath);
         if (!language) {
-          const layer = await buildTextP2afLayer(book, docChapters);
+          // The same tag the package was given — a reader importing the file reads the layer's
+          const layer = await buildTextP2afLayer(book, docChapters, [], writtenIn);
           await attachTextReaderLayer(outputPath, workDir, layer);
           await log(`Reader text: ${layer.manifest.chapters.length} chapters, ${layer.bilingual?.length ?? 0} bilingual attachments`);
         }
@@ -197,15 +198,10 @@ export async function assembleDocument(
   }
 }
 
-// What kind of lane a key is: a translation is written in its own language, a rewrite in the book's
-async function laneKindOf(bookId: string, key: string): Promise<"translation" | "transform" | undefined> {
-  const [row] = await db
-    .select({ kind: chapterVariants.kind })
-    .from(chapterVariants)
-    .innerJoin(chapters, eq(chapterVariants.chapterId, chapters.id))
-    .where(and(eq(chapters.bookId, bookId), eq(chapterVariants.key, key)))
-    .limit(1);
-  return row?.kind;
+// The original chapters as document-html reads them, so every export resolves its language the
+// same way — an unset book language falls to what the text is written in.
+function asDocumentChapters(rows: { index: number; title: string; customText: string | null; cleanText: string | null; rawText: string | null }[]): DocumentChapter[] {
+  return rows.map((ch) => ({ index: ch.index, title: ch.title, text: ch.customText ?? ch.cleanText ?? ch.rawText ?? "", originalTitle: ch.title, originalText: "" }));
 }
 
 async function assembleReadaloud(
@@ -218,13 +214,18 @@ async function assembleReadaloud(
   type Candidate = { id: string; index: number; title: string; audioPath: string | null; durationMs: number | null; chunkDir: string; link?: string; voice: string | null };
 
   let candidates: Candidate[];
+  let laneKind: "translation" | "transform" | undefined;
+  let originals: { index: number; title: string; customText: string | null; cleanText: string | null; rawText: string | null }[] = [];
+  let laneDocuments: DocumentChapter[] = [];
   if (language) {
     const rows = await db
       .select({
+        kind: chapterVariants.kind,
         id: chapters.id,
         index: chapters.index,
         originalTitle: chapters.title,
         translatedTitle: chapterVariants.title,
+        translatedText: chapterVariants.text,
         audioPath: chapterVariants.audioPath,
         durationMs: chapterVariants.audioDurationMs,
         audioStatus: chapterVariants.audioStatus,
@@ -238,6 +239,11 @@ async function assembleReadaloud(
         eq(chapterVariants.key, language),
       ))
       .orderBy(asc(chapters.index));
+    // One key is one lane, so the first row's kind is the lane's
+    laneKind = rows[0]?.kind;
+    laneDocuments = rows
+      .filter((r) => r.translatedText.trim())
+      .map((r) => ({ index: r.index, title: r.translatedTitle ?? r.originalTitle, text: r.translatedText, originalTitle: r.originalTitle, originalText: "" }));
     candidates = rows
       .filter((r) => r.audioStatus === "done")
       .map((r) => ({
@@ -256,6 +262,7 @@ async function assembleReadaloud(
       .from(chapters)
       .where(and(outputChapters(bookId, chapterIds), eq(chapters.status, "done")))
       .orderBy(asc(chapters.index));
+    originals = rows;
     candidates = rows.map((ch) => ({
       id: ch.id,
       index: ch.index,
@@ -308,8 +315,14 @@ async function assembleReadaloud(
 
   await log(`Building synced EPUB (${readaloudChapters.length} chapters, read-along narration)`);
   try {
-    const lane = language ? { kind: await laneKindOf(bookId, language), key: language } : null;
-    const writtenIn = readaloudLanguage(lane, book.language);
+    // One resolution for the export: the EPUB's package and the reader layer beside it say the same
+    // thing. A lane answers from its key (a rewrite from the book's language) and, where that says
+    // nothing, from its own text — as the original's does with no lane, and as the text exports
+    // read an unset language. (A language set to a name no tag can read is the one difference:
+    // the text exports infer from the letters there, and this still says "und".)
+    const writtenIn = language
+      ? documentLanguage(readaloudLanguage({ kind: laneKind, key: language }, book.language), laneDocuments)
+      : documentLanguage(exportLanguage(null, book.language), asDocumentChapters(originals));
     await buildReadaloudEpub({
       title: book.title,
       author: book.author,
@@ -319,14 +332,14 @@ async function assembleReadaloud(
       outputPath,
       p2af: language
         ? async (exported, cover) => {
-            const layer = await buildVariantP2afLayer(book, language, exported, cover);
+            const layer = await buildVariantP2afLayer(book, language, exported, cover, writtenIn);
             await log(layer
               ? `Read-along layer: ${layer.cues.length} chapter(s) over their ${language} text`
               : `No read-along layer — no ${language} chapter has timing data`);
             return layer;
           }
         : async (exported, cover) => {
-            const layer = await buildP2afLayer(book, exported, cover);
+            const layer = await buildP2afLayer(book, exported, cover, [], { language: writtenIn });
             await log(layer
               ? `Read-along layer: ${layer.cues.length} chapter(s) ${layer.manifest.pages.length > 0 ? `on ${layer.manifest.pages.length} pages` : "over their text, no pages"}`
               : "No read-along layer — this book has no page geometry");
@@ -417,12 +430,15 @@ async function assembleBilingual(book: typeof books.$inferSelect, key: string, o
       }
       if (narrated.length === 0) throw new Error("No selected chapter has a timed original recording; uncheck the original recording to export the texts alone");
       selected = rows.map((ch) => ({ id: ch.id, index: ch.index }));
+      // The same resolution its sibling branch makes from the exported chapters: the EPUB's
+      // package and the reader layer beside it must carry one tag.
+      const writtenIn = documentLanguage(exportLanguage(null, book.language), asDocumentChapters(rows));
       await log(`Exporting ${rows.length} bilingual chapter${rows.length === 1 ? "" : "s"} with their pages · ${languages}`);
       await buildReadaloudEpub({
-        title: book.title, author: book.author, language: book.language, chapters: narrated,
+        title: book.title, author: book.author, language: writtenIn, chapters: narrated,
         stagingDir: workDir, outputPath,
         p2af: async (exported, cover) => {
-          const layer = await buildP2afLayer(book, exported, cover, [key], { targetAudio: options.targetAudio, chapters: new Set(rows.map((ch) => ch.id)) });
+          const layer = await buildP2afLayer(book, exported, cover, [key], { language: writtenIn, targetAudio: options.targetAudio, chapters: new Set(rows.map((ch) => ch.id)) });
           if (!layer) throw new Error("The pages could not be packaged; export again after the book's pages have been built");
           const missing = rows.filter((ch) => !layer.manifest.chapters.find((entry) => entry.id === ch.id)?.bilingual?.length);
           if (missing.length) throw new Error(`The pairing or a recording changed since it was checked; prepare again and export: ${missing.slice(0, 3).map((ch) => `${ch.index + 1}. ${ch.title}`).join(", ")}${missing.length > 3 ? ` and ${missing.length - 3} more` : ""}`);
@@ -430,9 +446,11 @@ async function assembleBilingual(book: typeof books.$inferSelect, key: string, o
         },
       });
     } else {
-      const { layer, chapters: exported } = await buildBilingualExportLayer(book, key, options, chapterIds);
+      // The builder resolves the export's language once: the EPUB's package, rendered from what
+      // it returns, and the layer beside it carry the same tag
+      const { layer, chapters: exported, language } = await buildBilingualExportLayer(book, key, options, chapterIds);
       selected = exported;
-      const { language, documents: rendered } = renderChapterDocuments(exported.map((chapter) => ({ ...chapter, originalTitle: chapter.title, originalText: chapter.text })), exportLanguage(null, book.language));
+      const { documents: rendered } = renderChapterDocuments(exported.map((chapter) => ({ ...chapter, originalTitle: chapter.title, originalText: chapter.text })), language);
       await log(`Exporting ${exported.length} bilingual chapter${exported.length === 1 ? "" : "s"} · ${languages}`);
       await buildChapterEpub(workDir, { title: book.title, language, documents: rendered }, outputPath);
       await attachReaderLayer(outputPath, workDir, layer);

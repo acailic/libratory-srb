@@ -132,5 +132,7 @@ for i in range(2):
 a.close()
 b.close()
 `, mixed, corrected]);
-  });
+    // Four Python processes, three of them rendering: about 1.5 s alone, and more than the 5 s
+    // default once while the Serbian G2P cases held the machine elsewhere in the suite (2026-12-25)
+  }, 30_000);
 });

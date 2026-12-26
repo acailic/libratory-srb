@@ -2,15 +2,19 @@
 
 > The task file of a finished feature, archived from `tasks/` on 2026-12-25 and kept for what it
 > decided and why. It is the spec as it was written on 2026-12-24, not a description of the code:
-> where the two disagree, `docs/serbian-narrator-plan.md` is right. They disagree in four places.
-> The protective layer runs on **every** chunk — what it phonemised first and rewrote only on a
+> where the two disagree, `docs/serbian-narrator-plan.md` is right for the narrator (Part 1) and
+> `docs/serbian-croatian-languages-plan.md` for the app languages (Part 3). They disagree in six
+> places. The protective layer runs on **every** chunk — what it phonemised first and rewrote only on a
 > failure never ran for the text the phonemiser reads wrongly without raising — and it spells out,
 > drops and names by measurement, not by Unicode category. Word timings are aligned on the chunk's
 > *rewritten* tokens and folded back onto the page's own (`page_words`), not on a transliterated
 > copy of the chunk. The model bundle is labelled "Serbian voice", not "Serbian voice — Dragana and
 > eight more narrators". And the speed below was measured on one short passage; the figure the
-> README carries is the whole-passage measurement in `scripts/sr_styletts2/README.md`. The plans and
-> their reviews are `docs/serbian-narrator-plan.md`, `docs/serbian-croatian-languages-plan.md` and
+> README carries is the whole-passage measurement in `scripts/sr_styletts2/README.md`. The two in
+> Part 3: the LLM-OCR path is not left as it is — it reads the page's script too, sampled the way
+> the Tesseract engine samples — and the fallback that runs with no language set also separates
+> Macedonian from Bulgarian and Serbian, answering `mk`, which the paragraph below does not mention.
+> The plans and their reviews are `docs/serbian-narrator-plan.md`, `docs/serbian-croatian-languages-plan.md` and
 > `docs/serbian-narrator-plan-review-2026-12-24.md`.
 
 Started 2026-12-24 in the fork `acailic/libratory-srb` (of `subev/libratory`, at 2b170bf). The fork

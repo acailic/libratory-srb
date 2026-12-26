@@ -65,9 +65,59 @@ export function tesseractLanguageForScript(language: string, script: string | nu
   return { pack, name: packName(pack) };
 }
 
+// The scripts a language's pack follows, each with its pack — for the membership test and for the
+// logs, which label the packs by script.
+export function scriptsOfLanguage(language: string): { script: string; pack: string; name: string }[] {
+  const packs = Object.hasOwn(PACK_BY_LANGUAGE_AND_SCRIPT, language)
+    ? PACK_BY_LANGUAGE_AND_SCRIPT[language]
+    : undefined;
+  if (!packs) throw new Error(`"${language}" is read with one pack whatever the script`);
+  return Object.entries(packs).map(([script, pack]) => ({ script, pack, name: packName(pack) }));
+}
+
+// Whether a script is one the language reads in. The script sampler takes it for a language whose
+// pack follows the page's script: every candidate page is asked, and the script most of them read
+// in decides. A page printed in a script the language has no pack for — Chinese or Greek, say —
+// counts for nothing, and a page in the language's other script is outvoted rather than allowed to
+// end the search. (Latin is not "another script" for Serbian: the language is written in both.)
+export function readsScript(language: string): (script: string) => boolean {
+  return (script) => scriptsOfLanguage(language).some((entry) => entry.script === script);
+}
+
+// What a script-following language is read as when no sampled page reads in one of its scripts —
+// nothing read at all, or only scripts the language does not read: the one pack installed stands
+// in by name, both means a trial between them decides, none fails naming both. Nothing here falls
+// back to "the first pack" silently — the caller logs whichever branch answered.
+export type UnknownScriptChoice =
+  | { how: "only"; choice: TesseractLanguage }
+  | { how: "trial"; choices: TesseractLanguage[] }
+  | { how: "missing"; wanted: TesseractLanguage[] };
+
+export function packsForUnknownScript(language: string, installed: string[]): UnknownScriptChoice {
+  const scripts = scriptsOfLanguage(language);
+  const present = scripts.filter((entry) => installed.includes(entry.pack));
+  if (present.length === 0) return { how: "missing", wanted: scripts.map(({ pack, name }) => ({ pack, name })) };
+  if (present.length === 1) {
+    const entry = present[0];
+    if (!entry) throw new Error(`No pack of "${language}" is installed`);
+    return { how: "only", choice: { pack: entry.pack, name: entry.name } };
+  }
+  return { how: "trial", choices: present.map(({ pack, name }) => ({ pack, name })) };
+}
+
+// Which trial reading wins: the pack that read the larger share of confident words. A tie keeps
+// the first, and the engines log both shares with the decision, so a tie is never a silent fall.
+export function trialWinner(shares: number[]): number {
+  let best = 0;
+  for (let i = 1; i < shares.length; i++) {
+    if ((shares[i] ?? 0) > (shares[best] ?? 0)) best = i;
+  }
+  return best;
+}
+
 // What OSD's script name usually means, most common first; the book's own language wins when it is set.
 const PACKS_BY_SCRIPT: Record<string, string[]> = {
-  Latin: ["eng", "fra", "deu", "spa", "ita", "por", "nld", "pol", "ces", "hun", "ron", "tur", "swe", "dan", "fin", "nor", "hrv", "slv", "slk", "vie", "ind"],
+  Latin: ["eng", "fra", "deu", "spa", "ita", "por", "nld", "pol", "ces", "hun", "ron", "tur", "swe", "dan", "fin", "nor", "hrv", "srp_latn", "slv", "slk", "vie", "ind"],
   Cyrillic: ["bul", "rus", "ukr", "srp", "mkd", "bel"],
   Han: ["chi_sim", "chi_tra", "jpn"],
   Japanese: ["jpn"],

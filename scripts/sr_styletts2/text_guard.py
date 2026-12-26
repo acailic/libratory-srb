@@ -7,7 +7,8 @@ some things it is simply silent (٣, a lone №). So the rewrite runs on **every
 when a call raises: °C/°F are spelled out, fractions, exponents and the signs a Serbian reader
 names aloud become their words, a typographic minus becomes the word or the hyphen, numbers
 dressed as symbols and digits outside ASCII take their plain form, a word the typesetter split
-at a line end with a soft hyphen is joined, a superscript run is read as the footnote marker,
+at a line end with a soft hyphen is joined — a line end, or the single space the server's chunker
+left in its place — a superscript run is read as the footnote marker,
 the exponent or the furniture it is, letters outside the two Serbian alphabets map by sound or
 spelling (or lose their marks), the two modifier letters that are apostrophes become ', and the
 rest of the modifier letters are dropped — the voice reads them as their code point's digits or
@@ -63,9 +64,12 @@ LATIN_BY_SPELLING = {
 # "stepen".
 _DEGREES = re.compile(r"°\s*([CFcf])(?![A-Za-z0-9])|℃|℉")
 _DEGREE_WORDS = {"c": "stepeni Celzijusa", "f": "stepeni Farenhajta"}
-# The line end a soft hyphen may sit at: spaces or tabs, one newline (a CRLF pair included),
-# spaces or tabs.
-_LINE_END = re.compile(r"[ \t]*\r?\n[ \t]*")
+# What may stand between the halves of a word the typesetter split: spaces or tabs with at most
+# one line end among them (a CRLF pair included), all optional — the server's chunker
+# (lib/tts-chunks.ts) collapses every whitespace run of a paragraph to one space before the
+# narrator reads a chunk, so the split word usually arrives as `ку\u00ad ћа`, a space where the
+# line end was. A blank line is still no join: a paragraph break is not a split word.
+_LINE_END = re.compile(r"[ \t]*(?:\r?\n[ \t]*)?")
 # Vulgar fractions eSpeak refuses, by the words a Serbian reader says. ↉ has none: dropped.
 _FRACTION_WORDS = {
     "½": "pola", "¼": "jedna četvrtina", "¾": "tri četvrtine", "⅓": "jedna trećina",
@@ -97,19 +101,27 @@ _DROPPED_PUNCTUATION = set("•")
 
 
 class Unspeakable(RuntimeError):
-    """A sentence the protective layer could not make speakable — the chapter's error names it."""
+    """A sentence the protective layer could not make speakable — the chapter's error names it.
 
-    def __init__(self, sentence, position, total, reason, more=0):
+    `notice` is the chunk's own rewrite description ("" when the rewrite changed nothing), so a
+    reader holding the book can follow why the named sentence looks the way it does: the message
+    says so when it is not empty — "…; the chunk was rewritten: ½→pola".
+    """
+
+    def __init__(self, sentence, position, total, reason, more=0, notice=""):
         self.sentence = sentence
         self.position = position
         self.total = total
         self.reason = reason
         self.more = more
+        self.notice = notice
         message = f"the Serbian voice cannot speak sentence {position} of {total}: “{sentence}” ({reason})"
         if more:
             noun = "sentence" if more == 1 else "sentences"
             verb = "fails" if more == 1 else "fail"
             message += f"; {more} more {noun} in this chunk {verb} too"
+        if notice:
+            message += f"; the chunk was rewritten: {notice}"
         super().__init__(message)
 
 
@@ -265,15 +277,17 @@ def _guarded(text):
             i = degree.end()
             continue
         if ch == "\u00ad":
-            # A soft hyphen a letter precedes and a line end follows is where the typesetter
-            # split a word — lib/normalizer.ts rejoins the ASCII hyphen only, so the halves
-            # would reach the voice as two words ("ku ća", measured). The hyphen and that line
-            # break go together and emit nothing; anywhere else it only disappears.
+            # A soft hyphen a letter precedes and whitespace (with at most one line end) follows is
+            # where the typesetter split a word — cleanText (lib/extracted-text.ts) rejoins the
+            # soft and ASCII hyphens for extracted prose, but a chapter's custom text and the
+            # raw-text fallback reach the narrator without it, and the chunker has by then
+            # collapsed the line end to one space, so the halves would reach the voice as two
+            # words ("ku ća", measured). The hyphen and that whitespace go together and emit
+            # nothing; a blank line after it is a paragraph break, not a split word.
             tail = _LINE_END.match(text, i + 1)
             if (
                 i > 0
                 and text[i - 1].isalpha()
-                and tail is not None
                 and tail.end() < len(text)
                 and text[tail.end()].isalpha()
             ):
@@ -304,7 +318,10 @@ def _guarded(text):
                     # Half a unit after a whole number is "po", not "pola"; "i" connects them.
                     words = "i po" if ch == "½" else f"i {words}"
                 emit(_spaced(words, text, i, i + 1), i, i + 1)
-                report(ch, _notice_item(ch, words))
+                # The key carries the words, not just the character: "½ л и 1½ л" is two changes
+                # (½→pola, ½→i po), while the same change twice is still said once. Sorting stays
+                # by the character — the key's first code point is the fraction's own.
+                report(ch + words, _notice_item(ch, words))
             i += 1
             continue
         if ch in _SUPERSCRIPT_VALUE or (
@@ -410,7 +427,11 @@ def _guarded(text):
                     emit(ch, i, i + 1)  # a letter no table claims after the strip: phonemiser decides
             else:
                 emit(mapped, i, i + 1)
-                report(ch, _notice_item(ch, mapped))
+                # The key carries the mapping, not just the letter: ẞ is one character with two
+                # answers, and a notice keyed by the character alone kept only the first of them.
+                # Every other letter maps one way, so its key is what it was. The sort stays by
+                # the character — the key's first code point is the letter's own.
+                report(ch + mapped, _notice_item(ch, mapped))
             i += 1
             continue
         category = unicodedata.category(ch)
@@ -470,9 +491,9 @@ def protect(text):
 
     NFC first, then the contract's rules: degrees, the typographic minus, fractions, superscripts
     and subscripts, numbers dressed as symbols, signs that are a word, letters, a word the
-    typesetter split at a line end with a soft hyphen is joined, the characters the number
-    normaliser reads — and everything else dropped. Whitespace runs become one space, with none
-    at either end.
+    typesetter split across a line end — or the space the chunker left — with a soft hyphen is
+    joined, the characters the number normaliser reads — and everything else dropped. Whitespace
+    runs become one space, with none at either end.
     """
     return " ".join(token for token, _ in _guarded(text)[0])
 
@@ -556,6 +577,6 @@ def speakable(text, read):
                 # splits three and three, but the guarded first sentence holds "pola", which
                 # "Прво." does not.
                 sentence = written[position - 1]
-            raise Unspeakable(sentence.strip(), position, len(sentences), reason, more=len(failures) - 1) from whole
+            raise Unspeakable(sentence.strip(), position, len(sentences), reason, more=len(failures) - 1, notice=rewritten) from whole
         # The whole chunk failed but no sentence does on its own — name the chunk itself.
-        raise Unspeakable((text if text.strip() else guarded).strip(), 1, 1, f"{type(whole).__name__}: {whole}") from whole
+        raise Unspeakable((text if text.strip() else guarded).strip(), 1, 1, f"{type(whole).__name__}: {whole}", notice=rewritten) from whole

@@ -229,7 +229,7 @@ Every engine covers a different set, so the answer to "does it do language X" de
 | Spanish, Italian, European Portuguese | 1 each | loudkit (opt-in) |
 | Bulgarian | 5 + system | BgTTS-38M (3 voices, opt-in), Piper Dimitar, MMS Bulgarian, macOS `Daria` |
 | Serbian | 9 | StyleTTS2-76M (downloadable from the picker; Cyrillic and Latin, timed word by word) |
-| Croatian | system | macOS `Lana` |
+| Croatian | 1, macOS only | macOS `Lana` |
 | French, Spanish, Italian, Brazilian Portuguese | 2 each | Kokoro |
 | Hindi | 4 | Kokoro |
 | Mandarin Chinese | 8 | Kokoro |

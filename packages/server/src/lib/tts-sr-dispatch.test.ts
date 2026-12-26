@@ -65,6 +65,12 @@ async function flushAsyncWork() {
   await Promise.resolve();
 }
 
+// One sentence of exactly n characters, no terminator inside — the chunker's sentences are cut
+// at [/.!?], so a length is only predictable with the "." at the end and nothing else
+function sentenceOf(n: number): string {
+  return "Књига".repeat(Math.ceil((n - 1) / 5)).slice(0, n - 1) + ".";
+}
+
 describe("tts Serbian StyleTTS2 dispatcher", () => {
   beforeEach(() => {
     mockSpawn.mockClear();
@@ -159,5 +165,41 @@ describe("tts Serbian StyleTTS2 dispatcher", () => {
       speed: 1,
     })).rejects.toThrow(/Unsupported voice ID/);
     expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
+  async function chunksFor(inputText: string): Promise<string[]> {
+    const run = synthesize({
+      inputText,
+      outputPath: "/tmp/out.wav",
+      voice: "sr-styletts2:dragana",
+      speed: 1,
+      log: vi.fn(async () => {}),
+    });
+    await flushAsyncWork();
+    const proc = procs.at(-1);
+    if (!proc) throw new Error("the script was not spawned");
+    proc.stdout.emit("line", JSON.stringify({ type: "chunks", total: 1 }));
+    proc.stdout.emit("line", JSON.stringify({ type: "done", audioSeconds: 1, chunks: 1 }));
+    proc.emit("close", 0);
+    await run;
+    const writeCall = mockWriteFile.mock.calls.at(-1);
+    if (!writeCall) throw new Error("the chunk text was not written");
+    return String(writeCall[1]).split("\f");
+  }
+
+  it("pins this engine's own chunk limits: the 180 cap and the 40 floor", async () => {
+    // The cap is only measurable through a join, and a join is attempted only while one sentence
+    // is short (under the floor) — so the three cases that measure a join carry a 39-character
+    // sentence; the fourth, 40 and 40, pins the floor from the other side. Under SENTENCE_CHUNKS
+    // (240) the 181-character join would merge into one chunk, and a floor of PARAGRAPH_CHUNKS'
+    // 1000 would merge the two 40s — both fail these pins.
+    const atTheCap = await chunksFor(`${sentenceOf(39)} ${sentenceOf(140)}`); // 39 + 1 + 140 = 180
+    expect(atTheCap).toHaveLength(1);
+    const overTheCap = await chunksFor(`${sentenceOf(39)} ${sentenceOf(141)}`); // 181: one over
+    expect(overTheCap).toHaveLength(2);
+    const underTheFloor = await chunksFor(`${sentenceOf(39)} ${sentenceOf(39)}`); // both short: they join
+    expect(underTheFloor).toHaveLength(1);
+    const atTheFloor = await chunksFor(`${sentenceOf(40)} ${sentenceOf(40)}`); // neither is short: they stay
+    expect(atTheFloor).toHaveLength(2);
   });
 });

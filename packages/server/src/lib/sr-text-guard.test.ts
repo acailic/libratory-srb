@@ -170,13 +170,21 @@ print(json.dumps({"latin": sorted(g.SERBIAN_LATIN), "cyrillic": sorted(g.SERBIAN
     expect(protect("ↅ 5")).toBe("5");
   });
 
-  it("joins a word the typesetter split at a line end with a soft hyphen", () => {
+  it("joins a word the typesetter split across a line end or the space the server's chunker left", () => {
     expect(protect("ку\u00ad\nћа")).toBe("кућа");
     expect(protect("Schwei\u00ad \n  draht")).toBe("Schweidraht");
     expect(protect("ку\u00ad\n\nћа")).toBe("ку ћа"); // a blank line is a break, not a split word
-    expect(protect("ку\u00ad ћа")).toBe("ку ћа"); // a space, not a line end
+    expect(protect("ку\u00ad ћа")).toBe("кућа"); // the chunker collapses a line end to one space
+    expect(protect("Schwei\u00ad draht")).toBe("Schweidraht"); // the space form joins too
+    expect(protect("ку\u00ad\tћа")).toBe("кућа"); // a tab the chunker would have collapsed as well
     expect(protect("ку\u00ad\r\nћа")).toBe("кућа"); // a CRLF line end is one line end
-    expect(protect("Schwei\u00addraht")).toBe("Schweidraht"); // no line end: it only disappears
+    expect(protect("Schwei\u00addraht")).toBe("Schweidraht"); // no whitespace: joined all the same
+    // Edges the pattern's empty match makes worth naming: a join needs a letter after the gap
+    expect(protect("ку\u00ad")).toBe("ку"); // the hyphen ends the text
+    expect(protect("ку\u00ad   ")).toBe("ку"); // whitespace, then the end of the text
+    expect(protect("ку\u00ad 5")).toBe("ку 5"); // a digit after it is no second half
+    expect(protect("ку\u00ad\r\n\r\nћа")).toBe("ку ћа"); // a CRLF blank line
+    expect(protect("ку\u00ad\n   \nћа")).toBe("ку ћа"); // a blank line holding spaces
   });
 
   it("turns a digit outside ASCII into its value", () => {
@@ -300,6 +308,9 @@ describe("text_guard.rewrite_tokens", () => {
     ]);
     expect(tokens("25°C")).toEqual([["25", [0]], ["stepeni", [0]], ["Celzijusa", [0]]]); // glued: one owner
     expect(tokens("ку\u00ad\nћа")).toEqual([["кућа", [0, 1]]]); // C5 joins the two halves
+    // The form the server delivers — the chunker collapsed the line end to one space — joins too:
+    // one rewritten token from two written ones
+    expect(tokens("ку\u00ad ћа")).toEqual([["кућа", [0, 1]]]);
     expect(tokens("Књига  је\nна столу.")).toEqual([
       ["Књига", [0]],
       ["је", [1]],
@@ -346,7 +357,9 @@ describe("text_guard.rewrite_tokens", () => {
       "ку\u00adћа",
       "ку\u00ad\nћа",
       "ку\u00ad\n\nћа",
+      "ку\u00ad ћа",
       "Schwei\u00ad \n  draht",
+      "Schwei\u00ad draht",
       "٣ ٥ година",
       "１２",
       "Øßæðþłǈŋħ",
@@ -470,9 +483,14 @@ print(json.dumps({"rewritten": rewritten}))
     expect(notice("ку\u00adћа")).toBe("SOFT HYPHEN dropped"); // a character that does not print is named
     expect(notice("ку\u00ad\nћа")).toBe("SOFT HYPHEN dropped"); // the join is named too
     expect(notice("ку\u00ad\r\nћа")).toBe("SOFT HYPHEN dropped"); // the CRLF join names the hyphen, like the LF one
+    expect(notice("ку\u00ad ћа")).toBe("SOFT HYPHEN dropped"); // the space join names it as well
     expect(notice("5⁼3")).toBe("⁼→jednako");
     expect(notice("1½ kg")).toBe("½→i po");
     expect(notice("2 ¼ шоље")).toBe("¼→i jedna četvrtina");
+    // The same character with different words is two changes, in occurrence order
+    expect(notice("½ л и 1½ л")).toBe("½→pola, ½→i po");
+    expect(notice("1½ л и ½ л")).toBe("½→i po, ½→pola");
+    expect(notice("½ л и ½ л")).toBe("½→pola"); // the same change twice is still said once
     expect(notice("ⅷ")).toBe("ⅷ→VIII");
     expect(notice("⑴")).toBe("⑴→(1)");
     expect(notice("ↀ")).toBe("ↀ dropped");
@@ -481,6 +499,10 @@ print(json.dumps({"rewritten": rewritten}))
     expect(notice("dʹ ʺ ˊ ˆ ˇ")).toBe("ʹ dropped, ʺ dropped, ˆ dropped, ˇ dropped, ˊ dropped");
     expect(notice("Ǳив")).toBe("Ǳ→Dž");
     expect(notice("STRAẞE")).toBe("ẞ→SS");
+    // The one letter that maps by its neighbours: both of its forms are said, in occurrence order
+    expect(notice("STRAẞE i Straẞe")).toBe("ẞ→SS, ẞ→ss");
+    expect(notice("Straẞe i STRAẞE")).toBe("ẞ→ss, ẞ→SS");
+    expect(notice("STRAẞE i STRAẞE")).toBe("ẞ→SS"); // the same change twice is still said once
     expect(notice("10¹")).toBe("¹→na 1");
     expect(notice("5−3")).toBe("− → minus");
     expect(notice("−5 − 3")).toBe("− → - and minus"); // both uses, the hyphen first
@@ -496,17 +518,20 @@ try:
     print(json.dumps({}))
 except RuntimeError as exc:
     print(json.dumps({"named": type(exc).__name__, "message": str(exc), "sentence": exc.sentence,
-                      "position": exc.position, "total": exc.total, "reason": exc.reason, "more": exc.more}))
+                      "position": exc.position, "total": exc.total, "reason": exc.reason, "more": exc.more,
+                      "notice": exc.notice}))
 `, { text: "Høns. Çalu. Zèbre." });
     expect(r.named).toBe("Unspeakable");
+    // The chunk's rewrite is named in the message too: "Høns" reached the voice as "Hons"
     expect(r.message).toBe(
-      "the Serbian voice cannot speak sentence 1 of 3: “Høns.” (ValueError: Unhandled eSpeak phone 'ç'); 2 more sentences in this chunk fail too",
+      "the Serbian voice cannot speak sentence 1 of 3: “Høns.” (ValueError: Unhandled eSpeak phone 'ç'); 2 more sentences in this chunk fail too; the chunk was rewritten: Ç→C, è→e, ø→o",
     );
     expect(r.sentence).toBe("Høns."); // as written — the reader has to find it in the book
     expect(r.position).toBe(1);
     expect(r.total).toBe(3);
     expect(r.reason).toBe("ValueError: Unhandled eSpeak phone 'ç'");
     expect(r.more).toBe(2);
+    expect(r.notice).toBe("Ç→C, è→e, ø→o");
   });
 
   it("counts the other failures: two failing of three name the first with more 1", () => {
@@ -522,7 +547,7 @@ except RuntimeError as exc:
     print(json.dumps({"message": str(exc), "position": exc.position, "more": exc.more}))
 `, { text: "Høns. Çalu. Zèbre." });
     expect(r.message).toBe(
-      "the Serbian voice cannot speak sentence 2 of 3: “Çalu.” (ValueError: Unhandled eSpeak phone 'ç'); 1 more sentence in this chunk fails too",
+      "the Serbian voice cannot speak sentence 2 of 3: “Çalu.” (ValueError: Unhandled eSpeak phone 'ç'); 1 more sentence in this chunk fails too; the chunk was rewritten: Ç→C, è→e, ø→o",
     );
     expect(r.position).toBe(2);
     expect(r.more).toBe(1);
@@ -542,6 +567,43 @@ try:
 except RuntimeError as exc:
     print(json.dumps({"message": str(exc)}))
 `, { text: "Prva. Druga." });
+    expect(r.message).toBe(
+      "the Serbian voice cannot speak sentence 1 of 1: “Prva. Druga.” (RuntimeError: espeak refused the whole chunk)",
+    );
+  });
+
+  it("carries the chunk's rewrite notice, and the message says so", () => {
+    const r = guard(`
+def refuses_pola_or_drugo(value):
+    if "pola" in value or "Друго" in value:
+        raise ValueError("Unhandled eSpeak phone 'ç'")
+    return ["p"], value
+try:
+    speakable(data["text"], refuses_pola_or_drugo)
+    print(json.dumps({}))
+except RuntimeError as exc:
+    print(json.dumps({"message": str(exc), "notice": exc.notice}))
+`, { text: "Прво. ½ л. Друго." });
+    expect(r.notice).toBe("½→pola");
+    // The rewrite clause comes last, after the count of the other failures
+    expect(r.message).toBe(
+      "the Serbian voice cannot speak sentence 1 of 2: “Прво. pola л.” (ValueError: Unhandled eSpeak phone 'ç'); 1 more sentence in this chunk fails too; the chunk was rewritten: ½→pola",
+    );
+  });
+
+  it("carries an empty notice when the rewrite changed nothing", () => {
+    const r = guard(`
+def paradox(value):
+    if len(value) > 10:
+        raise RuntimeError("espeak refused the whole chunk")
+    return ["p"], value
+try:
+    speakable(data["text"], paradox)
+    print(json.dumps({}))
+except RuntimeError as exc:
+    print(json.dumps({"message": str(exc), "notice": exc.notice}))
+`, { text: "Prva. Druga." });
+    expect(r.notice).toBe("");
     expect(r.message).toBe(
       "the Serbian voice cannot speak sentence 1 of 1: “Prva. Druga.” (RuntimeError: espeak refused the whole chunk)",
     );

@@ -64,6 +64,23 @@ describe("buildP2afLayer", () => {
     expect(layer?.manifest.chapters.map((entry) => entry.id)).toEqual([tale, chosen]);
     expect(layer?.manifest.chapters[1]).toMatchObject({ audio: null, cues: null });
   });
+
+  it("takes the language its export resolved, so the layer and the EPUB's package agree", async () => {
+    // The worker resolves an export's language once and hands it to both — the synced EPUB of the
+    // original and the bilingual EPUB with its pages. Given none, the layer says what the book
+    // row says.
+    const db = getDb();
+    const bookId = crypto.randomUUID();
+    await db.insert(books).values({ id: bookId, title: "Six Tales", kind: "ebook" });
+    const tale = crypto.randomUUID();
+    const audioPath = path.join(dir, "ch000.m4a");
+    await writeSyncMap(audioPath, { version: 1, totalMs: 3000, chunks: [{ text: "Once upon a midnight dreary.", startMs: 0, endMs: 3000 }] });
+    await db.insert(chapters).values({ id: tale, bookId, index: 0, title: "The Raven", rawText: "Once upon a midnight dreary.", status: "done", audioPath, durationMs: 3000 });
+    const book = await loadBook(bookId);
+    const exported = new Map([[tale, { base: "ch000", audioFile: "ch000.m4a" }]]);
+
+    expect((await buildP2afLayer(book, exported, null, [], { language: "sr" }))?.manifest.book.language).toBe("sr");
+  });
 });
 
 async function loadBook(id: string) {

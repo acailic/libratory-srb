@@ -5,7 +5,7 @@ import type { RouterOutputs } from "../../../server/src/router.ts";
 import { formatBytes } from "../lib/format.ts";
 import { dur, preselectLanguage } from "../lib/ocr-try.ts";
 import type { OcrEngine } from "../lib/ocr.ts";
-import { packForBookLanguage, useOcrLanguages } from "../lib/use-ocr-languages.ts";
+import { packsForBookLanguage, useOcrLanguages } from "../lib/use-ocr-languages.ts";
 import { Button } from "../components/Button.tsx";
 import { Dropdown, type DropdownOption } from "../components/Dropdown.tsx";
 import { ModelBundleNotice } from "../components/ModelBundleNotice.tsx";
@@ -29,6 +29,14 @@ type SuryaAction =
 const SURYA_IDLE: SuryaState = { status: "offer", lines: [], total: null, startedAt: 0, elapsedMs: 0, error: null };
 
 const ENGINE_CARD = "flex min-w-[280px] flex-[1_1_300px] flex-col rounded-lg border border-(--border) bg-(--bg-card) p-3 text-xs";
+
+// Which of the book's packs the language dropdown opens on. A language written in two scripts
+// (Serbian) has two, and the page's own script — the candidates the server read off this page —
+// says which one this page needs; the first pack would open a Latin page on the Cyrillic pack.
+export function preselectOcrPack(bookPacks: { code: string }[], scriptCandidates: string[]): string | null {
+  if (bookPacks.length < 2) return bookPacks[0]?.code ?? null;
+  return bookPacks.find((p) => scriptCandidates.includes(p.code))?.code ?? bookPacks[0]?.code ?? null;
+}
 
 function Working({ tone }: { tone: string }) {
   return (
@@ -99,8 +107,8 @@ export function OcrTryPage() {
     const known = new Set(languages.map((l) => l.code));
     return (info?.candidates ?? []).filter((code) => known.has(code));
   }, [languages, info?.candidates]);
-  const bookPack = packForBookLanguage(languages, book.data?.language ?? null);
-  const language = pickedLanguage ?? preselectLanguage(book.data?.language ? bookPack?.code ?? null : null, detected);
+  const bookPack = preselectOcrPack(packsForBookLanguage(languages, book.data?.language ?? null), info?.candidates ?? []);
+  const language = pickedLanguage ?? preselectLanguage(book.data?.language ? bookPack : null, detected);
   const languageEntry = languages.find((l) => l.code === language);
   const packInstalled = info?.installedLanguages.includes(language) ?? true;
 
