@@ -232,11 +232,14 @@ const binaryReaders: ScriptReaders = { render: run, detect: detectScript };
 // Renders the candidate pages at RENDER_DPI into a scratch directory of its own and reads what OSD
 // says of them. Without `accept` every script will do, and the first page OSD answers decides.
 // With it — a language whose pack follows the page's script — every candidate is asked, the pages
-// reading in a script `accept` wants are counted and the script most of them read in wins, the
-// earlier page where they split evenly; so one page in the language's other script, an abstract
-// say, is outvoted rather than read as the book. When no page reads in a wanted script, the first
-// script any page read is answered, so the caller can say what it saw. Both engines sample this
-// way: OSD guessed wrong on a 150 dpi render of a clean English page, so nothing lower is trusted.
+// reading in a script `accept` wants are counted and the script most of them read in wins; where
+// they split evenly, the one first read on the later page, because page 5 is the front-matter
+// candidate and the pages after it exist to be past front matter printed in another script. So a
+// page in the language's other script — an abstract, say — is outvoted rather than read as the
+// book, and a file with two candidates whose front matter is in that script still reads its body.
+// When no page reads in a wanted script, the first script any page read is answered, so the caller
+// can say what it saw. Both engines sample this way: OSD guessed wrong on a 150 dpi render of a
+// clean English page, so nothing lower is trusted.
 export async function samplePageScript(
   pdfPath: string,
   pages: number,
@@ -271,13 +274,20 @@ export async function samplePageScript(
     : { script: chosen?.script ?? null, page: chosen?.page ?? null, pagesTried };
 }
 
-// The script the most of these pages read in; where two tie, the one read first. The page answered
-// is the first the winning script was read on.
+// The script the most of these pages read in. Where two tie, the one first read on the later page
+// wins: page 5 is the front-matter candidate, so a page past it says more about the book than it
+// does. The page answered is the first the winning script was read on.
 function mostReadScript(reads: { script: string; page: number }[]): { script: string; page: number } | null {
-  let best: { script: string; page: number; count: number } | null = null;
+  // Each script's first read, and how many pages read in it
+  const tally = new Map<string, { page: number; count: number }>();
   for (const read of reads) {
-    const count = reads.filter((other) => other.script === read.script).length;
-    if (!best || count > best.count) best = { ...read, count };
+    const entry = tally.get(read.script);
+    if (entry) entry.count += 1;
+    else tally.set(read.script, { page: read.page, count: 1 });
+  }
+  let best: { script: string; page: number; count: number } | null = null;
+  for (const [script, { page, count }] of tally) {
+    if (!best || count > best.count || (count === best.count && page > best.page)) best = { script, page, count };
   }
   return best ? { script: best.script, page: best.page } : null;
 }
@@ -360,13 +370,19 @@ export async function chooseScriptPack(
   const languageName = tesseractLanguage(language).name;
   const own = sampled.script !== null ? scripts.find((entry) => entry.script === sampled.script) : undefined;
   if (own) {
-    // Where pages of one book read in both of its language's scripts, the tally is said: the page
-    // that lost decided nothing, and a reader of the log should see why
+    // Where a page of the book read in another script, the tally is said, each lost page with its
+    // own script: the page that lost decided nothing, and a reader of the log should see why
     const reads = sampled.reads ?? [];
     const outvoted = reads.filter((read) => read.script !== own.script);
     if (outvoted.length > 0) {
       const same = reads.length - outvoted.length;
-      await io.log(`${own.script} script on ${same} of the ${reads.length} pages that read — page ${outvoted.map((read) => read.page).join(", page ")} read ${outvoted[0]?.script} — reading it as ${own.name}`);
+      // Counted over the language's own scripts only: a page in a script it has no pack for can
+      // match the winner's count and still be no tie
+      const inOwnScripts = reads.filter((read) => scripts.some((entry) => entry.script === read.script));
+      const tied = inOwnScripts.some((read) => read.script !== own.script
+        && inOwnScripts.filter((other) => other.script === read.script).length === same);
+      const lost = outvoted.map((read) => `page ${read.page} read ${read.script}`).join(", ");
+      await io.log(`${own.script} script on ${same} of the ${reads.length} pages that read — ${lost}${tied ? " — the later page deciding" : ""} — reading it as ${own.name}`);
     } else {
       await io.log(`${own.script} script on page ${sampled.page} — reading it as ${own.name}`);
     }

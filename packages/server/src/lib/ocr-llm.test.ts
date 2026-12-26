@@ -25,7 +25,8 @@ afterEach(() => {
 });
 // The two Serbian cases at the end sample the page's script themselves, which nothing else here
 // does: the real tesseract, with the osd pack the setup stages, over pages the real pdftoppm
-// renders for every case in this file. They skip without them.
+// renders for every case here that runs the engine (the pure-function cases never render one).
+// They skip without them.
 const ocrBinariesPresent = ["pdftoppm", "tesseract"].every((bin) => !spawnSync(bin, ["-v"], { stdio: "ignore" }).error);
 if (!ocrBinariesPresent) console.log("skipping the script-sampling cases: pdftoppm and tesseract are needed");
 import {
