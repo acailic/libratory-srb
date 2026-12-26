@@ -21,7 +21,7 @@ vi.mock("../lib/llm.ts", () => ({ resolveLlm: async () => ({ def: { key: "test-m
 vi.mock("graphile-worker", () => ({ quickAddJob: queue }));
 vi.mock("../lib/bilingual-links.ts", async (original) => ({ ...await original<object>(), requestWordLinks: requestLinks }));
 import { z } from "zod";
-// The EPUB is rendered by the Vivliostyle CLI, which needs a browser; a minimal, well-formed
+// The EPUB is rendered by the Vivliostyle CLI, which needs a browser; a small
 // EPUB stands in for its build. Building and reading it needs `zip` and `unzip`.
 vi.mock("../lib/vivliostyle.ts", async () => {
   const { writeMinimalEpub } = await import("../../test/minimal-epub.ts");

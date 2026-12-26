@@ -26,7 +26,7 @@ vi.mock("../db.ts", async () => {
   return { get db() { return getDb(); } };
 });
 
-// The text EPUB is rendered by the Vivliostyle CLI, which needs a browser. A minimal, well-formed
+// The text EPUB is rendered by the Vivliostyle CLI, which needs a browser. A small
 // EPUB stands in for its build (test/minimal-epub.ts): what the worker attaches to that file is
 // what is asked. Like every case here, this needs the test database; building and reading the file
 // needs `zip` and `unzip`.

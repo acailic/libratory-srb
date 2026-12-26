@@ -111,12 +111,15 @@ describe("the script sampler", () => {
     });
 
     it("decides a tie between the two later pages for the later one", async () => {
-      const sampled = await samplePageScript("book.pdf", 34, await workDir(), undefined, readsScript("sr"), readersFrom({ 5: "Han", 20: "Latin", 17: "Cyrillic" }));
-      expect(sampled).toMatchObject({ script: "Latin", page: 20, pagesTried: [5, 20, 17] });
+      // Above 40 pages the middle is its own candidate after page 20, so the later page is also
+      // the one asked last — the first read the earlier rule would have taken is page 20's
+      expect(scriptSamplePages(50)).toEqual([5, 20, 25]);
+      const sampled = await samplePageScript("book.pdf", 50, await workDir(), undefined, readsScript("sr"), readersFrom({ 5: "Han", 20: "Latin", 25: "Cyrillic" }));
+      expect(sampled).toMatchObject({ script: "Cyrillic", page: 25, pagesTried: [5, 20, 25] });
     });
 
     it("reads the body of a two-candidate file whose front matter is in the other script", async () => {
-      // 39 pages and more give two candidates, so two pages that disagree always split evenly
+      // A 39- or 40-page file gives two candidates, so two pages that disagree always split evenly
       expect(scriptSamplePages(39)).toEqual([5, 20]);
       const sampled = await samplePageScript("book.pdf", 39, await workDir(), undefined, readsScript("sr"), readersFrom({ 5: "Latin", 20: "Cyrillic" }));
       expect(sampled).toMatchObject({ script: "Cyrillic", page: 20, pagesTried: [5, 20] });
@@ -170,7 +173,7 @@ describe("the script sampler", () => {
       return { chosen, logs };
     }
 
-    it("says how the pages split, naming each page that lost with its own script", async () => {
+    it("says how the pages split, naming the page that lost with its script", async () => {
       const cyrillic = await decide({ script: "Cyrillic", page: 20, pagesTried: [5, 20, 17], reads: [{ script: "Latin", page: 5 }, { script: "Cyrillic", page: 20 }, { script: "Cyrillic", page: 17 }] });
       expect(cyrillic.chosen).toMatchObject({ pack: "srp" });
       expect(cyrillic.logs).toEqual([`Cyrillic script on 2 of the 3 pages that read — page 5 read Latin — reading it as ${packName("srp")}`]);
@@ -180,7 +183,7 @@ describe("the script sampler", () => {
       expect(latin.logs).toEqual([`Latin script on 2 of the 3 pages that read — page 20 read Cyrillic — reading it as ${packName("srp_latn")}`]);
     });
 
-    it("gives each lost page its own script, and says when no majority spoke", async () => {
+    it("gives each lost page its own script, and says when the language's own scripts tied", async () => {
       // Latin on 5, Chinese on 20, Cyrillic in the middle: the two the language reads split one
       // against one, and the later page decided. One line used to call both lost pages Han.
       const split = await decide({ script: "Cyrillic", page: 17, pagesTried: [5, 20, 17], reads: [{ script: "Latin", page: 5 }, { script: "Han", page: 20 }, { script: "Cyrillic", page: 17 }] });
