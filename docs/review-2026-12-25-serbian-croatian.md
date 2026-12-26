@@ -3,7 +3,8 @@
 Reviewed: the branch `feat/serbian-croatian-narrator` against its merge-base with `main` (`2b170bf`),
 in two halves read by two reviewers in parallel — the narrator engine (a 3859-line diff) and
 "Serbian and Croatian as languages of the app" (1694 lines) — on 2026-12-25, after every task of the
-two plans had been implemented and reviewed as it landed.
+two plans had been implemented and reviewed as it landed. The record was closed on 2026-12-26, with
+the findings of the last review; the file keeps the date of the review it is named for.
 
 No reviewer ran anything: every verdict is a reading, and every "closed" below is the controller's,
 with the failing test or the mutation that proved it. A commit is cited only where it closed
@@ -44,6 +45,7 @@ sent upstream, and libratory.dev was not told.
 | | the app | Approved with comments — 0 Critical, 0 Important, 4 Minor, 9 nits |
 | The review of the follow-ups (2026-12-25) | `ec8d7f1`, `a6ab102`, `fa50491` | Approved with comments — 0 Critical, 0 Important, 3 Minor, 5 nits |
 | **The review of that closure (2026-12-25)** | `f95f32c`, `b72b2fb`, `d45df59` and the documentation | **Approved with comments — 0 Critical, 0 Important, 4 Minor, 6 nits** |
+| The review of the fourth review's closure (2026-12-26) | `4c3be3b`, `d1ffe5b`, `44eefcb` and the documentation | Approved with comments — 0 Critical, 0 Important, 2 Minor, 6 nits |
 
 No round found a Critical finding. The per-task rounds are closed in the plans' notes on execution;
 from the first review of the languages work on, every finding is also below.
@@ -95,7 +97,8 @@ from the first review of the languages work on, every finding is also below.
   (`chooseScriptPack` over `packsForUnknownScript`): exactly one pack installed stands in by name and
   the log says so; both installed are tried against the last page asked, the larger share of
   confident words wins and both shares are logged; neither fails naming both. For a language written
-  in two scripts every candidate page is asked and the script most pages read in decides.
+  in two scripts every candidate page is asked and the script most pages read in decides — the later
+  page where they split evenly (`4c3be3b`).
 - **A2 — Minor. The OCR try page preselected the Cyrillic pack for a Serbian book.** → **Closed,
   `de700ae`**: the pack of the page's own script (`preselectOcrPack`).
 - **A3 — Minor. `PACKS_BY_SCRIPT` had no `srp_latn`.** → **Closed, `de700ae`.**
@@ -182,10 +185,10 @@ closed the two reviews above.
 - **M1.** The sampler's comment gave an English abstract as a page that must not end the search —
   English is printed in Latin, a script Serbian reads — and, worse, the sampler stopped at the first
   page reading in one of the language's scripts, so a Cyrillic book with a Latin abstract on page 5
-  was read as Latin. → **Closed, `f95f32c`**: every candidate is asked, the script most pages read
-  in decides, and the tally is logged naming the page that lost. Where the pages split evenly the
-  earlier page won at first; the fourth review, below, moved that to the later one. RED: `expected {
-  script: 'Latin', page: 5 … } to deeply equal { script: 'Cyrillic', page: 20 … }`.
+  was read as Latin. → **Closed, `f95f32c`; finished by `4c3be3b`**: every candidate is asked, the
+  script most pages read in decides — the later page where they split evenly — and the tally is
+  logged naming each page that lost with its own script. RED: `{ script: 'Latin', page: 5 … }` where
+  `{ script: 'Cyrillic', page: 20 … }` was expected.
 - **M2.** Three wirings had no test. → **Two closed**: `sampleBookScript`'s own case (`f95f32c`),
   and the bilingual export without pages through the worker (`b72b2fb`). The third is M4 above.
 - **M3.** A rewrite lane of a book with no language claimed English. → **Closed, `b72b2fb`**: where
@@ -233,10 +236,22 @@ file, so the report there is as it was received, with the controller's dispositi
   import under the name → **closed, `44eefcb`**: with an import under the name added to the
   narrator the case fails, and a comparison that starts a line leaves it green. The worker's
   comment said the text exports read a lane's language the same way → **softened, `d1ffe5b`**, and
-  the one difference is under "Left as it is". The stand-in's comment called its chapters
-  well-formed XHTML → **corrected, `d1ffe5b`**. The rewrite-lane case could not tell the lane's text
+  the one difference is under "Left as it is". The stand-in's comment called the whole file
+  a well-formed EPUB 3, its HTML chapters included → **corrected, `d1ffe5b`**. The rewrite-lane case could not tell the lane's text
   from the original's → **closed, `d1ffe5b`**: the original is English now, and with the worker made
   to read the original the case fails (`expected 'en' to be 'sr'`).
+
+That closure was read once more: **Approved with comments — 0 Critical, 0 Important, 2 Minor, 6
+nits**, its report `docs/reviews/2026-12-26-serbian-croatian-closure-review.md`. The two Minor
+findings were statements the closure itself had made stale — a test comment calling every file of 39
+pages or more a two-candidate file (from 41 it has three), and two counts of sampler cases in the
+languages plan — and both are corrected. Of the nits: the tie between the two later pages is asked
+on a 50-page file now, where the earlier rule answered the other way (with the tie clause removed
+from the code, the three tie cases fail); a header in `ocr-llm.test.ts`, two test titles and the
+stand-in's two callers say no more than is true; and "a Latin abstract on page 5 changes nothing"
+carries its one exception, here and in `AGENTS.md` — it holds as long as one other sampled page
+reads Cyrillic. One nit is recorded under "Left as it is", not closed: the edges of the narrator's
+revision pin.
 
 ## Verification
 
@@ -259,7 +274,10 @@ about 1.4 seconds. `0301627` gives that case 30 seconds. The five skipped tests 
 `ocr-llm-bg-scan.test.ts`, which needs a private fixture of published pages that is not in the
 repository.
 
-The documentation committed with this record changes no code; `44eefcb` is the tree above.
+The commits after `44eefcb` change documentation, comments in three test files and one test case
+asked on a 50-page file instead of a 34-page one. The tip that reaches `main` was verified the same
+way once more before the stamp; a record cannot name the commit it is committed in, so that run's
+numbers are in the stamp's note.
 
 ## How it reached `main`
 
@@ -271,8 +289,9 @@ refuses a push to `main` unless every non-merge commit in it is covered by a not
   were in, `9712a39`, stamped on that commit and merged `--no-ff` from a separate worktree, never by
   switching branches in the working checkout. The stamp's level was "high (two reviewers: engine,
   app)" and its outcome line said both verdicts and that the fix wave follows.
-- **The second merge.** The fix wave, its follow-ups and this record, stamped on the final commit
-  and merged the same way.
+- **The second merge, which carries this record.** The fix wave, its follow-ups, the closures of
+  the third and fourth reviews and the two reviews after them, stamped on the final commit and
+  merged the same way.
 
 Both merge commits carry `[skip ci]`, and that is deliberate. The fork has GitHub Actions enabled
 and inherits the upstream release pipeline: a push to `main` runs the tests, and success tags `v*`
@@ -287,6 +306,10 @@ disabling `deploy.yml` — is the owner's decision, not this record's.
 - **The stand-in and the trial on a real scan.** No real scan whose script OSD cannot read was at
   hand, so those two branches are exercised on blank pages and with an injected reader, and
   `confidentShare` has never been asked to tell two packs apart on a real page.
+- **The script sampler on a real two-script scan.** Every majority, tie and silent-page case is
+  answered from a table of what OSD would say. How often page 20 or the middle page gives OSD
+  nothing on a real book, and whether the later-page rule reads the body of a real Cyrillic-and-Latin
+  one, has not been measured.
 - **The with-pages bilingual export through the worker.** It needs pages, a prepared pairing and
   timed recordings together; no worker-level fixture builds all three. Its mechanism is pinned at
   the unit.
@@ -317,6 +340,13 @@ disabling `deploy.yml` — is the owner's decision, not this record's.
 - **`tasks/piper-voices.md` lists Serbian among the languages Piper covers.** Piper's one voice
   filed under `sr` is Sorbian, not Serbian. The fork does not use that voice and did not touch the
   file.
+- **The narrator's revision pin is a guard, not a parser.** It catches an assignment to `SR_REPO` or
+  `SR_REVISION` at the start of a line and an import under either name, and leaves three edges: a
+  parenthesised tuple assignment, a plain re-import of the name without `as`, and a continuation
+  line that begins with the name and carries a keyword argument, which would read as a definition.
+  None is in the narrator.
+- **A page 5 that is the only sampled page OSD could read decides the script.** Where the other two
+  candidates give nothing, there is nothing to outvote it — and nothing to prefer over it either.
 - **A lane of a book whose language is a name no tag can read.** Its text EPUB and PDF infer the
   language from the letters; its synced EPUB says `und`. Only a legacy or API-written string
   reaches it — every name in the picker is readable — and the difference is older than the fix

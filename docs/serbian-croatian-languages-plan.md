@@ -22,7 +22,7 @@ React 19 + Vite). Vitest in both packages. The web package imports server `lib/`
 landed), Part 2 (Croatian with Lana) and Part 3 (languages of
 the app).
 
-## As executed and reviewed (2026-12-24 and 2026-12-25)
+## As executed and reviewed (2026-12-24 to 2026-12-26)
 
 This document is the brief as it was approved. The code in it is the brief's: where it and the tree
 disagree, the tree is right, and this section says what moved. Every finding of every review is
@@ -81,9 +81,10 @@ Minor, five nits).**
   written in two scripts is asked of every candidate and goes by the script most pages read in;
   where the pages that read split evenly, the script on the later page wins, since page 5 is the
   front-matter candidate — so a Cyrillic book with a Latin abstract on page 5 reads Cyrillic, in a
-  file with two candidates as in one with three. A page printed in a script the language has no
-  pack for counts for nothing, and wherever a page read in another script the tally is logged, each
-  page that lost with its own script and a tie said as one. When no page reads in one of the
+  file with two candidates as in one with three, as long as one other sampled page reads Cyrillic.
+  A page printed in a script the language has no pack for counts for nothing, and wherever a page
+  read in another script the tally is logged, each page that lost with its own script and a tie said
+  as one. When no page reads in one of the
   language's scripts the decision is `packsForUnknownScript` in `tesseract-languages.ts`: exactly
   one pack installed stands in by name and the log says so; both installed are tried against the
   last page sampled (in a long book its middle), the larger share of confident words wins and both
@@ -120,9 +121,9 @@ Minor, five nits).**
   `ocr-tesseract.ts`; both engines go through `sampleBookScript`). A page in a script the language
   has no pack for counts for nothing, and `chooseScriptPack` logs the tally whenever a page read in
   another script (`Cyrillic script on 2 of the 3 pages that read — page 5 read Latin — reading it as
-  Serbian`). RED: `expected { script: 'Latin', page: 5 … } to deeply equal { script: 'Cyrillic',
-  page: 20 … }`; six sampler cases and two more through `sampleBookScript`. An even split first
-  went to the earlier page; the fourth review, below, moved it to the later one.
+  Serbian`). RED: `{ script: 'Latin', page: 5 … }` where `{ script: 'Cyrillic', page: 20 … }` was
+  expected; six sampler cases at that commit and two more through `sampleBookScript`. An even split
+  first went to the earlier page; the fourth review, below, moved it to the later one.
 - **M2 — three wirings had no test.** That `sampleBookScript` asks a two-script language for its
   own scripts is its own case now; that the no-pages bilingual export renders its package from the
   builder's one tag and attaches the builder's layer is pinned through the worker
@@ -169,7 +170,8 @@ nits; its report is `docs/reviews/2026-12-25-serbian-croatian-followups-review.m
   page read in another script".
 - **Nits.** The shape case's pattern asked for a closing bracket macOS's `unzip` prints and another
   build may not; it asks for the word now. "Six sampler cases, two of them through" read as six in
-  all; there are eight. The narrator's revision pin took a line-initial comparison for a definition
+  all; there were eight, and the three tie cases of `4c3be3b` make eleven. The narrator's revision
+  pin took a line-initial comparison for a definition
   and could not see an import under the name (`docs/serbian-narrator-plan.md`, Task 6). The
   worker's comment said the text exports read an unset language the same way; that holds where the
   book's language is unset, and a language set to a name no tag can read is the one difference —
@@ -177,6 +179,25 @@ nits; its report is `docs/reviews/2026-12-25-serbian-croatian-followups-review.m
   comment claims a well-formed package, not well-formed chapters. The rewrite-lane case gives the
   original an English text, so its answer of `sr` can have come from the lane's text alone (with the
   worker made to read the original's text it fails: `expected 'en' to be 'sr'`).
+
+**The fifth review — 2026-12-26, of the fourth's closure (Approved with comments: two Minor, six
+nits; its report is `docs/reviews/2026-12-26-serbian-croatian-closure-review.md`).**
+
+- **Two statements the closure itself had made stale.** A test comment said every file of 39 pages
+  or more gives two candidates; from 41 the middle page is a candidate again, so only 39 and 40
+  do. The counts of sampler cases in the third and fourth blocks above were those of their own
+  commits, and said so too briefly.
+- **Nits, all closed but the one marked recorded.** One case of `ocr-llm.test.ts` calls the engine
+  and is refused before any page is rendered, so the header says "gets as far as a page". The tie
+  between the two later pages is asked on a 50-page file now, where the later page is also the one
+  asked last — the earlier rule answered that the other way. Two test titles were wider than their
+  cases. The stand-in's two callers still called it well-formed; they say "a small EPUB". A Latin
+  page 5 changes nothing as long as one other sampled page reads Cyrillic — where the other two
+  give OSD nothing it is the only page that read and decides, which the A1 bullet and `AGENTS.md`
+  say. **Recorded, not closed:** the narrator's revision pin leaves three edges — a parenthesised
+  tuple assignment, a plain re-import of the name without `as`, and a continuation line that begins
+  with the name and carries a keyword argument, which would read as a definition; none is in the
+  narrator, and the pin is a guard against the likely restatement, not a parser.
 
 ## Global Constraints (bind every task)
 
