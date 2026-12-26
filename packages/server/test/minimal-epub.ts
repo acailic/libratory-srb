@@ -18,13 +18,16 @@ const escapeXml = (value: string) => value
   .replace(/>/g, "&gt;")
   .replace(/"/g, "&quot;");
 
-// A small, well-formed EPUB 3 standing in for the Vivliostyle CLI's build, which needs a
-// browser. The mimetype entry comes first and stored; the container points at one package
-// document; under its directory sit one XHTML file, one manifest item and one spine entry per
-// document, in order, and a navigation document listing them. What a worker attaches to the file,
-// and what a reader makes of it, is what the tests ask, so the file has to be one a reader opens:
-// a manifest item whose file is somewhere else in the archive, or a spine entry with no item,
-// would pass those tests and prove nothing about a real export. Needs `zip` on the PATH.
+// A small EPUB 3 standing in for the Vivliostyle CLI's build, which needs a browser — well-formed
+// where a worker reads it. The mimetype entry comes first and stored; the container points at one
+// package document; under its directory sit one chapter file, one manifest item and one spine
+// entry per document, in order, and a navigation document listing them. The container, the
+// package document and the navigation document are proper EPUB 3; the chapters go in as the worker
+// hands them to Vivliostyle, HTML that a reader parsing HTML opens — the CLI is what would turn
+// them into XHTML. What a worker attaches to the file, and what a reader makes of it, is what the
+// tests ask, so the file has to be one a reader opens: a manifest item whose file is somewhere
+// else in the archive, or a spine entry with no item, would pass those tests and prove nothing
+// about a real export. Needs `zip` on the PATH.
 export async function writeMinimalEpub(
   workspaceDir: string,
   book: { title: string; language: string; documents: MinimalEpubDocument[] },

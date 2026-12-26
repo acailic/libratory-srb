@@ -43,6 +43,8 @@ import { assembleDocument } from "./assemble-document.ts";
 const execFileAsync = promisify(execFile);
 
 const SERBIAN_CYRILLIC = "Ово је довољно дугачак српски одломак написан ћирилицом, са још неколико речи да препознавање има довољно текста.";
+// Long enough for the letters to say "en", so an answer of "sr" can have come from nowhere else
+const ENGLISH = "It was a bright cold day in April, and the clocks were striking thirteen.";
 
 async function zipEntry(epubPath: string, entry: string): Promise<string> {
   const { stdout } = await execFileAsync("unzip", ["-p", epubPath, entry]);
@@ -130,12 +132,13 @@ describe("assembleDocument language tags", () => {
     const epub = await exportedFile(bookId);
     const listing = (await execFileAsync("unzip", ["-Z1", epub])).stdout.split("\n").filter(Boolean);
     expect(listing[0]).toBe("mimetype");
-    // `unzip -Zv` prints one block per entry; the mimetype's says how it was written (macOS
-    // says "none (stored)", Info-ZIP elsewhere "stored")
+    // `unzip -Zv` prints one block per entry; the mimetype's says how it was written. This
+    // machine's says "none (stored)"; the pattern asks only for the word, so a build that says
+    // just "stored" passes too
     const mimetype = (await execFileAsync("unzip", ["-Zv", epub])).stdout
       .split(/Central[- ]directory entry/)
       .find((block) => /^\s*mimetype\s*$/m.test(block));
-    expect(mimetype).toMatch(/compression method:\s+(?:none \()?stored\)/);
+    expect(mimetype).toMatch(/compression method:\s+(?:none \()?stored\b/);
     const opf = await zipEntry(epub, "OEBPS/package.opf");
     const hrefs = new Map([...opf.matchAll(/<item id="([^"]+)" href="([^"]+)"/g)].map((match) => [match[1], match[2]]));
     const spine = [...opf.matchAll(/<itemref idref="([^"]+)"/g)].map((match) => match[1]);
@@ -173,11 +176,12 @@ describe("assembleDocument language tags", () => {
     expect(tags.layerLanguage).toBe("sr");
   }, 60_000);
 
-  it("gives a rewrite lane of a book with no language the language its text reads as, in both places", async () => {
+  it("gives a rewrite lane of a book with no language the language its own text reads as, in both places", async () => {
     // A rewrite is written in the book's language; with none set there was nothing to answer
-    // from, and the builder was left to say "en" over Serbian
+    // from, and the builder was left to say "en" over Serbian. The original is English here, so
+    // that answer could not have come from the book's own text
     const bookId = await newBook({ title: "Без имена" });
-    const chapterId = await insertNarratableChapter(bookId, 0, SERBIAN_CYRILLIC);
+    const chapterId = await insertNarratableChapter(bookId, 0, ENGLISH);
     await insertNarratedLane(chapterId, SERBIAN_CYRILLIC);
 
     await assembleDocument({ bookId, format: "epub-sync", language: "eli5" }, { addJob: (async () => {}) as never });

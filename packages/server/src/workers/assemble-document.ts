@@ -317,8 +317,9 @@ async function assembleReadaloud(
   try {
     // One resolution for the export: the EPUB's package and the reader layer beside it say the same
     // thing. A lane answers from its key (a rewrite from the book's language) and, where that says
-    // nothing, from its own text — as the original's does with no lane; the text exports read it
-    // the same way.
+    // nothing, from its own text — as the original's does with no lane, and as the text exports
+    // read an unset language. (A language set to a name no tag can read is the one difference:
+    // the text exports infer from the letters there, and this still says "und".)
     const writtenIn = language
       ? documentLanguage(readaloudLanguage({ kind: laneKind, key: language }, book.language), laneDocuments)
       : documentLanguage(exportLanguage(null, book.language), asDocumentChapters(originals));
