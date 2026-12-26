@@ -343,3 +343,10 @@ the README's release date against the hub's answer for the pinned revision (`cre
   line end did not join the split word. One deviation of that fix wave was corrected back by the
   controller: identical superscript runs were reported twice, where every other change is said
   once.
+- **After the tasks: the final review and the fix waves that answered it.** The whole branch was
+  reviewed in two halves on 2026-12-25 (engine: Approved with comments; app: Needs fixes), the fix
+  wave in both halves again, the follow-ups to those reviews once more, and the closure of that
+  review a fourth time. Every finding, where it was closed and in which commit, is recorded in
+  `docs/review-2026-12-25-serbian-croatian.md`; the fourth review's own report is
+  `docs/reviews/2026-12-25-serbian-croatian-followups-review.md`. The languages plan carries the
+  same record by task in its "As executed and reviewed" section.
