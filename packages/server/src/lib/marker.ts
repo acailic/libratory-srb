@@ -6,9 +6,11 @@ import path from "node:path";
 import os from "node:os";
 
 import { env } from "../env.ts";
-import { describeError } from "./errors.ts";
+import { describeError, ExtractAbortedError } from "./errors.ts";
 import { detectChaptersWithLlm } from "./toc-detect.ts";
-import { PREFACE_MIN_WORDS } from "./chapter-rules.ts";
+import { readPdfOutline, type OutlineReader } from "./pdf-outline.ts";
+import { detectChaptersFromOutline } from "./outline-chapters.ts";
+import { CHAPTER_NUMBER_PATTERN, PREFACE_MIN_WORDS } from "./chapter-rules.ts";
 import { readCapabilities } from "./model-bundles.ts";
 import { pdfHasTextLayer } from "./pdf-raw-text.ts";
 import { stripHtml } from "./marker-html.ts";
@@ -61,7 +63,7 @@ export type ExtractedChapter = {
   sourceBlocks: SourceBlock[];
 };
 
-export type ChapterDetectionMethod = "llm" | "numbered-headings" | "heading-levels" | "word-split";
+export type ChapterDetectionMethod = "llm" | "numbered-headings" | "heading-levels" | "word-split" | "outline";
 
 export type DetectionResult = {
   chapters: ExtractedChapter[];
@@ -203,8 +205,6 @@ function pickChapterHeadingIndices(allBlocks: FlatBlock[]): number[] {
 
   return bestIndices;
 }
-
-const CHAPTER_NUMBER_PATTERN = /^(chapter|part|глава|раздел|част|поглавље|glava|poglavlje|део|deo|dio)\s+(\d{1,3}|[IVXLCDM]{1,7})\b/i;
 
 function parseChapterNumber(raw: string): number {
   if (/^\d+$/.test(raw)) return Number(raw);
@@ -369,16 +369,12 @@ export function parseMarkerProgress(line: string): MarkerProgress | null {
   return { stage: stage?.trim() || "Processing", current: Number(current), total: Number(total) };
 }
 
-type LogFn = (message: string) => Promise<void>;
+export type LogFn = (message: string) => Promise<void>;
 
 const noopLog: LogFn = async () => {};
 
-export class ExtractAbortedError extends Error {
-  constructor() {
-    super("Extraction cancelled");
-    this.name = "ExtractAbortedError";
-  }
-}
+// Defined in lib/errors.ts, and re-exported so its importers are unchanged
+export { ExtractAbortedError };
 
 function runMarkerSingle(pdfPath: string, outDir: string, device: "mps" | "cuda" | "cpu", log: LogFn, signal?: AbortSignal): Promise<void> {
   return new Promise<void>((resolve, reject) => {
@@ -476,6 +472,11 @@ export type ExtractOptions = {
   // The "llm" OCR engine already wrote the layout into outDir (lib/ocr-llm.ts): read it, skip Marker
   prebuiltLayout?: boolean;
   signal?: AbortSignal;
+  // Reads the PDF's bookmarks; the default runs scripts/pdf_outline.py, tests inject one
+  readOutline?: OutlineReader;
+  // The file whose bookmarks are read when `pdfPath` is a searchable copy: the original, which keeps its
+  // outline where the copy does not (Tesseract builds a new PDF) and has the same pages
+  outlinePdfPath?: string;
 };
 
 // Marker writes its blocks as `<stem>.json` beside a `<stem>_meta.json`, so the sibling is what
@@ -551,15 +552,18 @@ export async function collectBlocksFromMarkerOutput(outDir: string): Promise<Fla
   return collectBlocksFromMarkerJson(await findMarkerJson(outDir));
 }
 
-async function detectChaptersFromMarkerJsonPath(markerJsonPath: string, pdfPath: string, log: LogFn, options: ExtractOptions): Promise<DetectionResult> {
-  const allBlocks = await collectBlocksFromMarkerJson(markerJsonPath);
-
-  // Blank blocks are dropped when the JSON is read, so "no blocks" is the only shape emptiness
-  // takes here. Two AI calls and a heuristic pass over it still answer nothing, and the run ends on
-  // a chapter of zero words that reads as a bug in detection rather than a page with no text on it.
-  // Stated as a fact with the remedy conditional, because unreadable marker output lands here too.
-  if (allBlocks.length === 0) {
-    throw new Error(`Marker returned no text for "${path.basename(pdfPath)}". If the pages are images, ${NEEDS_OCR}`);
+// Where every chapter decision starts, for extraction and re-detection alike: the PDF's own bookmarks
+// first, then the AI reading the printed table of contents, then the heading heuristics.
+export async function detectChaptersInBlocks(allBlocks: FlatBlock[], pdfPath: string, log: LogFn, options: ExtractOptions): Promise<DetectionResult> {
+  const outline = await readPdfOutline(options.outlinePdfPath ?? pdfPath, log, options.signal, options.readOutline);
+  if (outline.length > 0) {
+    const detected = detectChaptersFromOutline(allBlocks, outline);
+    // ok is answered only with two boundaries or more, each in front of words of its own
+    if (detected.ok) {
+      await log(`Using the PDF's own outline: ${detected.used} of ${detected.total} bookmarks with a page are chapters (depth ${detected.tier})`);
+      return { chapters: sliceChaptersAtIndices(allBlocks, detected.indices, detected.titles), method: "outline" };
+    }
+    await log(`PDF outline not used (${detected.reason}) — detecting chapters as usual`);
   }
 
   if (options.llmChapterDetection) {
@@ -578,6 +582,20 @@ async function detectChaptersFromMarkerJsonPath(markerJsonPath: string, pdfPath:
   }
 
   return detectChaptersFromBlocks(allBlocks);
+}
+
+async function detectChaptersFromMarkerJsonPath(markerJsonPath: string, pdfPath: string, log: LogFn, options: ExtractOptions): Promise<DetectionResult> {
+  const allBlocks = await collectBlocksFromMarkerJson(markerJsonPath);
+
+  // Blank blocks are dropped when the JSON is read, so "no blocks" is the only shape emptiness
+  // takes here. Two AI calls and a heuristic pass over it still answer nothing, and the run ends on
+  // a chapter of zero words that reads as a bug in detection rather than a page with no text on it.
+  // Stated as a fact with the remedy conditional, because unreadable marker output lands here too.
+  if (allBlocks.length === 0) {
+    throw new Error(`Marker returned no text for "${path.basename(pdfPath)}". If the pages are images, ${NEEDS_OCR}`);
+  }
+
+  return detectChaptersInBlocks(allBlocks, pdfPath, log, options);
 }
 
 export async function extractPdf(pdfPath: string, outDir: string, log: LogFn = noopLog, options: ExtractOptions = {}): Promise<DetectionResult> {

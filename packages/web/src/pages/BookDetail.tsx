@@ -1237,6 +1237,7 @@ export function BookDetail() {
                     title={
                       {
                         llm: "Boundaries picked by AI from the table of contents",
+                        outline: "Chapters follow the PDF's own bookmarks",
                         "numbered-headings": "Numbered chapter headings (Chapter N) found in the document",
                         "heading-levels": "Split at the most plausible heading level",
                         "word-split": "No usable headings — split every ~5000 words",
@@ -1247,6 +1248,7 @@ export function BookDetail() {
                     {
                       {
                         llm: "LLM · ToC-matched",
+                        outline: "PDF outline",
                         "numbered-headings": "Chapter numbering",
                         "heading-levels": "Heading heuristic",
                         "word-split": "Word-count split",

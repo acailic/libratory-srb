@@ -77,6 +77,7 @@ export async function redetect(payload: RedetectPayload) {
           const { chapters: detected, method } = await redetectChaptersFromExistingMarkerOutput(fileTmpDir, readablePdfPath(file), log, {
             llmChapterDetection: book.llmChapterDetection,
             chapterModel: book.chapterModel ?? undefined,
+            outlinePdfPath: file.pdfPath,
           });
           if (detected.length === 0) throw new Error("No chapters detected from existing extraction output");
           perFile.push({ fileIndex: file.index, detected });
