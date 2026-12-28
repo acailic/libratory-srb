@@ -1,5 +1,9 @@
+// "Chapter 3", "PART II", "Глава 5": the words every numbered-chapter tier is built on, shared by the
+// heading heuristic (lib/marker.ts) and the PDF outline (lib/outline-chapters.ts)
+export const CHAPTER_NUMBER_PATTERN = /^(chapter|part|глава|раздел|част|поглавље|glava|poglavlje|део|deo|dio)\s+(\d{1,3}|[IVXLCDM]{1,7})\b/i;
+
 export const PREFACE_MIN_WORDS = 50;
-const LABEL_MAX_WORDS = 120;
+export const LABEL_MAX_WORDS = 120;
 const OVERSIZED_MIN_WORDS = 6000;
 const OVERSIZED_MEDIAN_FACTOR = 3;
 

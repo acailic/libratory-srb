@@ -116,12 +116,15 @@ async function extractSinglePdf(
   skipSynthesis: boolean,
   signal?: AbortSignal,
   prebuiltLayout = false,
+  // The file whose bookmarks chapter detection reads: the original, when pdfPath is a searchable copy
+  outlinePdfPath?: string,
 ) {
   const { chapters: extractedChapters, method } = await extractPdf(book.pdfPath, tmpOut, log, {
     llmChapterDetection: book.llmChapterDetection,
     chapterModel: book.chapterModel ?? undefined,
     prebuiltLayout,
     signal,
+    outlinePdfPath,
   });
 
   await log(`Detected ${extractedChapters.length} chapters (${method})`);
@@ -242,6 +245,7 @@ async function extractMultipleFiles(
         file.skipSynthesis,
         abort.signal,
         aiRead,
+        source.pdfPath,
       );
       chapterOffset += count;
       filesSucceeded++;

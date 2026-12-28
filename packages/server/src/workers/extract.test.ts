@@ -105,6 +105,45 @@ describe("extract worker", () => {
     ensure.mockRestore();
   });
 
+  it("reads the bookmarks from the original file when the pages came from a searchable copy", async () => {
+    const db = getDb();
+    const bookId = crypto.randomUUID();
+    const original = `/tmp/${bookId}/scan.pdf`;
+    await db.insert(books).values({ id: bookId, title: "Scanned", skipSynthesis: true });
+    await db.insert(bookFiles).values([
+      { bookId, index: 0, filename: "scan.pdf", pdfPath: original, searchablePdfPath: `/tmp/${bookId}/scan.ocr.pdf` },
+    ]);
+    vi.spyOn(textLayer, "ensureTextLayer").mockResolvedValue(false);
+    mockExtractPdf.mockResolvedValue(fakeChapters(1));
+
+    await extract({ bookId }, { addJob: vi.fn() });
+
+    const call = mockExtractPdf.mock.calls.at(0);
+    expect(call?.[0]).toBe(`/tmp/${bookId}/scan.ocr.pdf`);
+    expect(call?.[3]).toMatchObject({ outlinePdfPath: original });
+  });
+
+  it("reads the bookmarks from the original when the searchable copy was made in this run", async () => {
+    const db = getDb();
+    const bookId = crypto.randomUUID();
+    const original = `/tmp/${bookId}/scan.pdf`;
+    const copy = `/tmp/${bookId}/scan.ocr.pdf`;
+    await db.insert(books).values({ id: bookId, title: "Scanned now", skipSynthesis: true });
+    const file = row(await db.insert(bookFiles).values({ bookId, index: 0, filename: "scan.pdf", pdfPath: original }).returning());
+    // The row had no copy when the run began; the OCR step writes one, and the file is read from it after
+    vi.spyOn(textLayer, "ensureTextLayer").mockImplementation(async () => {
+      await db.update(bookFiles).set({ searchablePdfPath: copy }).where(eq(bookFiles.id, file.id));
+      return true;
+    });
+    mockExtractPdf.mockResolvedValue(fakeChapters(1));
+
+    await extract({ bookId }, { addJob: vi.fn() });
+
+    const call = mockExtractPdf.mock.calls.at(0);
+    expect(call?.[0]).toBe(copy);
+    expect(call?.[3]).toMatchObject({ outlinePdfPath: original });
+  });
+
   it("extracts a legacy book (no book_files) using book.pdfPath", async () => {
     const db = getDb();
     const bookId = crypto.randomUUID();
@@ -134,6 +173,11 @@ describe("extract worker", () => {
 
     const book = row(await db.select().from(books).where(eq(books.id, bookId)));
     expect(book.totalChapters).toBe(3);
+
+    // The pages came from the original, so its bookmarks are read from it without being told to
+    const call = mockExtractPdf.mock.calls.at(0);
+    expect(call?.[0]).toBe("/tmp/legacy.pdf");
+    expect(call?.[3]?.outlinePdfPath).toBeUndefined();
   });
 
   it("extracts multi-file book with correct chapter ordering", async () => {

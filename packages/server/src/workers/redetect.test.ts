@@ -78,6 +78,11 @@ describe("redetect worker", () => {
     expect(book.status).toBe("pending");
     expect(book.totalChapters).toBe(3);
     expect(book.chapterDetection).toBe("numbered-headings");
+
+    // The pages came from the original, so its bookmarks are read from it without being told to
+    const legacy = mockRedetect.mock.calls[0];
+    expect(legacy?.[1]).toBe("/tmp/book.pdf");
+    expect(legacy?.[3]?.outlinePdfPath).toBeUndefined();
   });
 
   it("re-detects each file of a multi-file book with global chapter indices", async () => {
@@ -105,6 +110,31 @@ describe("redetect worker", () => {
     const chs = await db.select().from(chapters).where(eq(chapters.bookId, bookId)).orderBy(asc(chapters.index));
     expect(chs.map((c) => c.index)).toEqual([0, 1, 2, 3, 4]);
     expect(chs.map((c) => c.sourceFileIndex)).toEqual([0, 0, 1, 1, 1]);
+  });
+
+  it("reads the bookmarks from each file's original when its pages came from a searchable copy", async () => {
+    const db = getDb();
+    const bookId = crypto.randomUUID();
+
+    await db.insert(books).values({
+      id: bookId,
+      title: "Scanned parts",
+      filename: "part1.pdf",
+      pdfPath: "/tmp/part1.pdf",
+      status: "extracting",
+    });
+    await db.insert(bookFiles).values([
+      { bookId, index: 0, filename: "part1.pdf", pdfPath: "/tmp/part1.pdf", searchablePdfPath: "/tmp/part1.ocr.pdf", status: "done" },
+      { bookId, index: 1, filename: "part2.pdf", pdfPath: "/tmp/part2.pdf", status: "done" },
+    ]);
+    mockRedetect.mockResolvedValue(fakeChapters(1));
+
+    await redetect({ bookId });
+
+    expect(mockRedetect.mock.calls.map((call) => [call[1], call[3]?.outlinePdfPath])).toEqual([
+      ["/tmp/part1.ocr.pdf", "/tmp/part1.pdf"],
+      ["/tmp/part2.pdf", "/tmp/part2.pdf"],
+    ]);
   });
 
   it("marks the book failed when detection finds no chapters", async () => {

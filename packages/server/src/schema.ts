@@ -183,7 +183,7 @@ export const books = pgTable("books", {
   // The vision model the "llm" OCR engine reads pages with; null = default model
   ocrModel: text("ocr_model"),
   extractionSettings: jsonb("extraction_settings").$type<ExtractionSettings>(),
-  chapterDetection: text("chapter_detection").$type<"llm" | "numbered-headings" | "heading-levels" | "word-split" | "manual">(),
+  chapterDetection: text("chapter_detection").$type<"llm" | "numbered-headings" | "heading-levels" | "word-split" | "outline" | "manual">(),
   chapterProposal: jsonb("chapter_proposal").$type<ChapterProposal>(),
   translationLanguage: text("translation_language"),
   language: text("language"),
